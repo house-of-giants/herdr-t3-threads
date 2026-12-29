@@ -1,0 +1,144 @@
+"""A small herdr-core for tests. It runs real programs in real terminal devices, as herdr-core does.
+
+It has the calls that sidebar.py makes, and the rules that sidebar.py depends on: a name belongs to
+one live terminal, a terminal ends with its parent, and `rm` removes a terminal that ended.
+"""
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import socketserver
+import subprocess
+import tempfile
+import termios
+import threading
+import time
+
+
+class Refused(Exception):
+    pass
+
+
+class Terminal:
+    def __init__(self, address, argv, env, **facts):
+        self.facts = {"address": address, "argv": argv, "created_ms": int(time.time() * 1000), "state": "live",
+                      "name": None, "parent": None, "labels": {}, "no_notify": False, "rm": False, **facts}
+        self.output = b""
+        self.master, slave = os.openpty()
+        self.program = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
+                                        preexec_fn=self.prepare)
+        os.close(slave)
+
+    @staticmethod
+    def prepare():
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        signal.signal(signal.SIGINT, signal.SIG_DFL)  # A test that runs in the background ignores Ctrl+C.
+
+    def shown(self):
+        """Give the facts in the form of herdr-core. The status comes from the output (OSC 7501)."""
+        reports = re.findall(rb"\x1b\]7501;state=(\w+):app=(\w+)\x1b\\", self.output)
+        titles = re.findall(rb"\x1b\]0;(.*?)\x07", self.output)
+        return {**self.facts, "pid": self.program.pid, "title": titles[-1].decode() if titles else "",
+                "status": {"state": reports[-1][0].decode(), "app": reports[-1][1].decode()} if reports else None,
+                "foreground": {"pid": self.program.pid, "argv": self.facts["argv"]}}
+
+    def page(self):
+        """Give the text that the terminal shows now, without control sequences."""
+        last = self.output.rpartition(b"\x1b[3J")[2]
+        return re.sub(rb"\x1b\][^\x1b\x07]*(\x1b\\|\x07)|\x1b\[[0-9;?]*[A-Za-z]", b"", last).decode()
+
+
+class Core:
+    def __init__(self, folder):
+        # The path of a socket has a limit of about 100 characters. The folder of a test can be longer.
+        self.folder = tempfile.mkdtemp(prefix="core-", dir="/tmp")
+        self.path = os.path.join(self.folder, "sock")
+        self.env = {"PATH": os.environ["PATH"], "HOME": folder, "HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.path}
+        self.live, self.calls, self.lock, self.count = {}, [], threading.RLock(), 0
+        core = self
+
+        class Connection(socketserver.StreamRequestHandler):
+            def handle(self):
+                for line in self.rfile:
+                    request = json.loads(line)
+                    try:
+                        answer = {"result": core.answer(request["method"], request["params"])}
+                    except Refused as error:
+                        answer = {"error": {"code": -32000, "message": str(error), "data": {"kind": str(error)}}}
+                    self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], **answer}).encode() + b"\n")
+
+        class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+        self.server = Server(self.path, Connection)
+        threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+
+    def answer(self, method, params):
+        self.calls.append((method, params))
+        if method == "terminal.list":
+            with self.lock:
+                return {"terminals": [terminal.shown() for terminal in self.live.values()]}
+        assert method == "terminal.run", method
+        return self.run(**params).shown()
+
+    def run(self, argv, name=None, parent=None, **facts):
+        with self.lock:
+            if name and not re.fullmatch(r"(?!t[0-9])[a-z0-9][a-z0-9._-]{0,31}", name):
+                raise Refused("invalid_params")
+            if name in [each.facts["name"] for each in self.live.values() if each.facts["name"]]:
+                raise Refused("name_taken")
+            if parent and parent not in self.live:
+                raise Refused("not_found")
+            self.count += 1
+            return self.open(f"t{self.count}", argv, name=name, parent=parent, **facts)
+
+    def open(self, address, argv, **facts):
+        terminal = Terminal(address, argv, {**self.env, "HC_TERMINAL_ID": address}, **facts)
+        self.live[address] = terminal
+        threading.Thread(target=self.read, args=(address, terminal), daemon=True).start()
+        return terminal
+
+    def replace(self, address, argv):
+        """Put another program in a terminal. herdr-core does this with a shell in a terminal that the person kept."""
+        with self.lock:
+            old = self.live[address]
+            facts = {key: old.facts[key] for key in ("name", "parent", "labels")}
+            old.program.kill()
+            return self.open(address, argv, **facts)
+
+    def read(self, address, terminal):
+        while True:
+            try:
+                data = os.read(terminal.master, 65536)
+            except OSError:
+                break  # Linux gives an error when the last program closed the terminal.
+            if not data:
+                break
+            terminal.output += data
+        terminal.program.wait()
+        with self.lock:
+            if self.live.get(address) is not terminal:
+                return
+            del self.live[address]
+            children = [each for each, other in self.live.items() if other.facts["parent"] == address]
+        for child in children:
+            self.kill(child)
+
+    def kill(self, address, number=15):
+        terminal = self.live.get(address)
+        if terminal:
+            os.killpg(terminal.program.pid, number)
+
+    def agent(self, app="claude", **facts):
+        """Start a program that reports a status in a tab, as an agent does."""
+        code = f"printf '\\033]7501;state=idle:app={app}\\033\\\\'; exec sleep 60"
+        return self.run(["sh", "-c", code], labels={"herdr.tab": app}, **facts).facts["address"]
+
+    def close(self):
+        for address in list(self.live):
+            self.kill(address, 9)
+        self.server.shutdown()
+        self.server.server_close()
+        shutil.rmtree(self.folder)

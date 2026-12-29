@@ -1,0 +1,363 @@
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from fake_core import Core
+from test_reader import MOD, ReaderTest
+
+sys.path.insert(0, MOD)
+import sidebar  # noqa: E402
+
+NOW = datetime(2026, 6, 1, 12, tzinfo=timezone.utc)
+# The real program, with short times.
+PROGRAM = f"import sys; sys.path.insert(0, {MOD!r}); import sidebar; sidebar.POLL, sidebar.OLD = 0.05, 0.4; sidebar.main()"
+
+
+def thread(title="Title", project="shop", **more):
+    return {"id": "a", "title": title, "project": project, "status": "done", "since": None, "agent": None, **more}
+
+
+class Name(unittest.TestCase):
+    def name(self, title, project="shop", taken=()):
+        return sidebar.name_of(thread(title, project), set(taken))
+
+    def test_the_name_has_the_words_of_the_title(self):
+        for title, name in (("Fix the total in the cart", "fix-the-total-in-the-cart"), ("Don't  retry: v2.1!", "dont-retry-v2-1"),
+                            ("Größe für Café", "grosse-fur-cafe"), ("修复 login bug", "login-bug"), ("404", "404")):
+            self.assertEqual(self.name(title), name)
+
+    def test_a_long_name_ends_after_a_full_word(self):
+        self.assertEqual(self.name("Move the price rules to the server and test them"), "move-the-price-rules-to-the")
+        self.assertEqual(self.name("abcdefghij" * 4), "abcdefghij" * 3 + "ab")
+
+    def test_a_title_without_usable_letters_gets_the_name_of_its_project(self):
+        self.assertEqual(self.name("カートの合計を直す"), "shop-thread")
+        self.assertEqual(self.name("カートの合計を直す v2"), "shop-thread")
+        self.assertEqual(self.name("🎉 !!!", project=None), "thread")
+        self.assertEqual(self.name("Исправить корзину", project="店"), "thread")
+
+    def test_a_name_never_has_the_form_of_an_address(self):
+        self.assertEqual([self.name(title) for title in ("T3", "t1b", "t3 code", "tab")], ["thread-t3", "thread-t1b", "t3-code", "tab"])
+
+    def test_a_name_that_is_taken_gets_a_number_and_keeps_its_length(self):
+        self.assertEqual(self.name("Fix it", taken=["fix-it"]), "fix-it-2")
+        self.assertEqual(self.name("Fix it", taken=["fix-it", "fix-it-2", "fix-it-3"]), "fix-it-4")
+        full = "abcdefghij" * 3 + "ab"
+        self.assertEqual(self.name(full, taken=[full]), full[:30] + "-2")
+
+
+class Preview(unittest.TestCase):
+    def test_the_age_has_one_unit(self):
+        for minutes, text in ((0, "less than a minute"), (12, "12 min"), (59, "59 min"), (60, "1 h"), (1439, "23 h"), (1440, "1 day"), (5000, "3 days")):
+            self.assertEqual(sidebar.age_of((NOW - timedelta(minutes=minutes)).isoformat(), NOW), text)
+        self.assertIsNone(sidebar.age_of(None, NOW))
+
+    def links(self, url=None, **document):
+        document = {"environment": "env/1", "app": False, "origin": "http://127.0.0.1:3773/", **document}
+        return [address for _, address in sidebar.links_of(thread(id="thread:a b"), document, url)]
+
+    def test_the_links_open_the_thread_in_the_app_or_in_a_browser(self):
+        path = "env%2F1/thread%3Aa%20b"
+        self.assertEqual(self.links(), [f"t3code://threads/{path}", f"http://127.0.0.1:3773/{path}"])
+        self.assertEqual(self.links(app=True), [f"t3code://threads/{path}"])
+        self.assertEqual(self.links(origin=None), [f"t3code://threads/{path}"])
+        self.assertEqual(self.links(url="https://t3.example.com/", app=True), [f"https://t3.example.com/{path}"])
+
+    def test_the_reader_and_the_sidebar_have_the_same_statuses(self):
+        """Each status of reader.py has its word. Only three of them are more than idle in Herdr."""
+        statuses = {sidebar.reader.status_of(run, asked, waits) for asked in (True, False) for waits in (True, False)
+                    for run in ("running", "completed", "failed", "cancelled", None)}
+        self.assertEqual({status: (sidebar.WORDS[status], sidebar.STATES.get(status, "idle")) for status in statuses}, {
+            "needs_you": ("Needs you", "blocked"), "working": ("Working", "working"), "failed": ("Failed", "error"),
+            "waiting": ("Waiting", "idle"), "done": ("Done", "idle"), "stopped": ("Stopped", "idle"), "unknown": ("Unknown", "idle")})
+
+
+class SidebarTest(ReaderTest):
+    """Run the real program in a small herdr-core, with real T3 data."""
+
+    def setUp(self):
+        super().setUp()
+        self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid(), "origin": "http://127.0.0.1:3773"}))
+        self.t3.project("shop", "Storefront")
+        self.core = Core(self.home)
+        self.addCleanup(self.core.close)
+
+    def record(self, thread_id, terminal):
+        subprocess.run([sys.executable, os.path.join(MOD, "record.py"), thread_id, "--terminal", terminal], check=True,
+                       env={"HOME": self.home, "PATH": os.environ["PATH"]})
+
+    def start(self, *options, labels=None):
+        self.tab = self.core.run([sys.executable, "-c", PROGRAM, *options], labels=labels or {"herdr.tab": "x"}).facts["address"]
+        return self.tab
+
+    def terminals(self):
+        return self.core.answer("terminal.list", {})["terminals"]
+
+    def rows(self):
+        """Give {thread id: (name, parent, state)} for the rows."""
+        return {each["labels"]["t3-threads"]: (each["name"], each["parent"], each["status"] and each["status"]["state"])
+                for each in self.terminals() if "t3-threads" in each["labels"]}
+
+    def row(self, thread_id):
+        return next(each for each in self.core.live.values() if each.facts["labels"].get("t3-threads") == thread_id)
+
+    def until(self, expected, give, seconds=5):
+        end = time.monotonic() + seconds
+        while (found := give()) != expected and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(found, expected)
+
+    def reads(self, count=3):
+        """Wait until the program read T3 some more times."""
+        lists = lambda: sum(method == "terminal.list" for method, _ in self.core.calls)
+        before, own = lists(), 0
+        while lists() - before - own < count:
+            time.sleep(0.02)
+
+    def set_run(self, thread_id, status, minute=30):
+        from t3_data import at
+        self.t3.con.execute("update orchestration_v2_projection_runs set status = ?, completed_at = ? where thread_id = ?",
+                            (status, at(minute), thread_id))
+        self.t3.con.commit()
+
+
+class Rows(SidebarTest):
+    def test_each_thread_has_one_row_below_its_agent_or_below_the_tab(self):
+        first, second = self.core.agent("claude"), self.core.agent("codex")
+        for thread_id, run, agent in (("a", "running", first), ("b", "completed", first), ("c", "failed", second), ("d", "completed", None)):
+            self.t3.thread(thread_id, run, title="Fix the cart")
+            if agent:
+                self.record(thread_id, agent)
+        self.t3.request("b")
+        tab = self.start()
+        self.until({"a": ("fix-the-cart", first, "working"), "b": ("fix-the-cart-2", first, "blocked"),
+                    "c": ("fix-the-cart-3", second, "error"), "d": ("fix-the-cart-4", tab, "idle")}, self.rows)
+
+    def test_a_row_follows_the_status_and_leaves_with_its_thread(self):
+        self.t3.thread("a", "running", title="First title", project="shop")
+        tab = self.start()
+        self.until({"a": ("first-title", tab, "working")}, self.rows)
+        address = self.row("a").facts["address"]
+        self.t3.con.execute("update orchestration_v2_projection_threads set title = 'Second title'")
+        self.set_run("a", "failed")
+        self.until({"a": ("first-title", tab, "error")}, self.rows)
+        self.until(True, lambda: "Second title" in self.row("a").page() and "Failed" in self.row("a").page())
+        self.assertEqual(self.row("a").facts["address"], address, "the row is the same terminal")
+        self.t3.con.execute("update orchestration_v2_projection_threads set archived_at = 'x'")
+        self.t3.con.commit()
+        self.until({}, self.rows)
+
+    def test_the_preview_has_the_title_the_status_the_age_the_project_and_the_link(self):
+        self.t3.thread("a:1", "failed", title="Fix \x1b]0;owned\x07the 合計", project="shop")
+        self.start("--url", "https://t3.example.com")
+        self.until(True, lambda: "a:1" in self.rows() and "Open in T3 Code" in self.row("a:1").page())
+        lines = self.row("a:1").page().splitlines()
+        self.assertEqual(lines[0], "Fix the 合計")
+        self.assertRegex("\n".join(lines[2:5]), r"^Status   Failed\nFor      \d+ days\nProject  Storefront$")
+        self.assertIn(b"\x1b]8;;https://t3.example.com/env-1/a%3A1\x1b\\", self.row("a:1").output)
+        self.assertNotIn(b"owned", self.row("a:1").output)
+
+    def test_a_row_prints_its_page_again_when_the_person_opens_it(self):
+        self.t3.thread("a", "running")
+        self.start()
+        self.until({"a": "working"}, lambda: {each: row[2] for each, row in self.rows().items()})
+        self.reads()
+        before = self.row("a").output
+        self.assertIn(b"\x1b[?1004h", before, "the terminal must send focus reports")
+        self.reads()
+        self.assertEqual(self.row("a").output, before, "without a change, a row prints nothing")
+        os.write(self.row("a").master, b"\x1b[I")
+        self.until(2, lambda: self.row("a").output.count(b"t3code://threads/env-1/a"))
+
+    def test_ctrl_z_does_not_stop_the_updates(self):
+        self.t3.thread("a", "running")
+        # A shell with job control, as in a tab of Herdr. Without it, the system ignores Ctrl+Z for each program.
+        command = shlex.join([sys.executable, "-c", PROGRAM])
+        tab = self.core.run(["sh", "-mc", f"{command}; true"], labels={"herdr.tab": "x"})
+        self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
+        os.write(tab.master, b"\x1a")
+        time.sleep(0.2)
+        self.set_run("a", "failed")
+        self.until("error", lambda: self.rows()["a"][2])
+
+    def test_an_agent_gets_no_notes_about_a_row(self):
+        self.t3.thread("a", "running")
+        self.start()
+        self.until(["a"], lambda: list(self.rows()))
+        self.assertIs(self.row("a").facts["no_notify"], True)
+
+
+class Moves(SidebarTest):
+    def test_the_threads_of_a_closed_agent_move_to_t3_and_back(self):
+        agent = self.core.agent()
+        for thread_id in ("a", "b"):
+            self.t3.thread(thread_id, "running", title=f"Task {thread_id}")
+            self.record(thread_id, agent)
+        tab = self.start()
+        self.until({"a": ("task-a", agent, "working"), "b": ("task-b", agent, "working")}, self.rows)
+        self.core.kill(agent)
+        self.until({"a": ("task-a", tab, "working"), "b": ("task-b", tab, "working")}, self.rows)
+        again = self.core.agent()
+        self.record("b", again)
+        self.until({"a": ("task-a", tab, "working"), "b": ("task-b", again, "working")}, self.rows)
+
+    def test_a_row_that_the_person_closed_comes_back_when_its_thread_changes(self):
+        agent = self.core.agent()
+        for thread_id in ("a", "b", "c"):
+            self.t3.thread(thread_id, "running")
+        self.record("a", agent)
+        self.start()
+        self.until(["a", "b", "c"], lambda: sorted(self.rows()))
+        for thread_id in ("a", "b"):
+            self.core.kill(self.row(thread_id).facts["address"], signal.SIGINT)
+        self.until(["c"], lambda: list(self.rows()))
+        self.reads(6)
+        self.assertEqual(list(self.rows()), ["c"])
+        self.set_run("a", "failed")
+        self.until((agent, "error"), lambda: self.rows().get("a", ())[1:])
+        self.assertEqual(sorted(self.rows()), ["a", "c"])
+
+    def test_another_program_with_the_name_of_a_row_does_not_stop_a_move(self):
+        agent = self.core.agent()
+        self.t3.thread("a", "running", title="Fix it")
+        self.record("a", agent)
+        tab = self.start()
+        self.until({"a": ("fix-it", agent, "working")}, self.rows)
+        with self.core.lock:  # The name is free only for a moment.
+            self.core.live[self.row("a").facts["address"]].facts["name"] = "old"
+            self.core.run(["sleep", "60"], name="fix-it")
+        self.core.kill(agent)
+        self.until({"a": ("fix-it-2", tab, "working")}, self.rows)
+
+
+class Ends(SidebarTest):
+    def setUp(self):
+        super().setUp()
+        self.agent = self.core.agent()
+        self.t3.thread("a", "running")
+        self.record("a", self.agent)
+        self.t3.thread("b", "running")
+        self.start()
+        self.until(["a", "b"], lambda: sorted(self.rows()))
+
+    def title(self):
+        return next((each["title"], each["status"]["state"]) for each in self.terminals() if each["address"] == self.tab)
+
+    def test_no_row_is_left_after_each_end_of_the_program(self):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
+            with self.subTest(number):
+                programs = [self.row(each).program for each in ("a", "b")]
+                os.kill(self.core.live[self.tab].program.pid, number)
+                self.until({}, self.rows)
+                self.assertEqual([program.wait(5) for program in programs], [0, 0])
+                self.assertIn(self.agent, self.core.live)
+                self.start()  # The lock is free, and the names too.
+                self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working")}, self.rows)
+
+    def test_a_row_ends_if_the_program_ended_before_the_row_opened_its_pipe(self):
+        folder = os.path.join(self.home, "pipes")
+        os.mkdir(folder)
+        pipes = [sidebar.Pipe(folder, 0), sidebar.Pipe(folder, 1)]
+        for pipe in pipes:
+            os.close(pipe.end)
+        late = self.core.run(["sh", "-c", sidebar.ROW, "T3 thread", pipes[1].path, pipes[0].path])
+        self.assertEqual(late.program.wait(5), 0)
+
+    def test_a_second_program_does_not_start(self):
+        second = self.core.run([sys.executable, "-c", PROGRAM], labels={"herdr.tab": "y"})
+        self.assertEqual(second.program.wait(5), 1)
+        self.until(True, lambda: f"terminal {self.tab}." in second.output.decode())
+        self.reads()
+        self.assertEqual(sorted(self.rows()), ["a", "b"])
+
+    def test_without_t3_code_there_are_no_rows_and_the_tab_says_why(self):
+        self.assertEqual(self.title(), ("T3 threads", "idle"))
+        os.unlink(os.path.join(self.t3.state, "server-runtime.json"))
+        self.until(({}, ("T3 Code is not running", "done")), lambda: (self.rows(), self.title()))
+        self.assertRegex(self.core.live[self.tab].output, rb"state=working:app=t3\x1b\\\x1b\]7501;state=done")
+        self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
+        self.until((["a", "b"], ("T3 threads", "idle")), lambda: (sorted(self.rows()), self.title()))
+
+    def test_after_a_schema_change_there_are_no_rows_and_the_tab_says_why(self):
+        self.t3.con.executescript("alter table orchestration_v2_projection_threads rename column title to name")
+        self.until(({}, ("T3 Code version not supported", "error")), lambda: (self.rows(), self.title()))
+
+    def test_one_failed_read_changes_nothing_but_old_rows_go_away(self):
+        path = os.path.join(self.t3.state, "environment-id")
+        os.rename(path, path + ".away")
+        self.reads()
+        self.assertEqual(sorted(self.rows()), ["a", "b"])
+        self.until(({}, ("Cannot read T3 Code", "error")), lambda: (self.rows(), self.title()))
+        self.assertIn("environment-id", self.core.live[self.tab].page())
+        os.rename(path + ".away", path)
+        self.until((["a", "b"], ("T3 threads", "idle")), lambda: (sorted(self.rows()), self.title()))
+
+
+    def test_a_lost_folder_is_an_error_in_the_tab_and_leaves_no_row(self):
+        shutil.rmtree(os.path.join(self.home, ".local/state/herdr-t3-threads"))
+        self.t3.thread("c", "running")  # This row cannot get a pipe.
+        self.until(({}, ("Cannot read T3 Code", "error")), lambda: (self.rows(), self.title()))
+        self.assertIn("No such file", self.core.live[self.tab].page())
+        self.assertNotIn(b"Traceback", self.core.live[self.tab].output)
+
+
+class Ownership(SidebarTest):
+    def test_the_program_only_lists_terminals_and_starts_its_own(self):
+        agent = self.core.agent()
+        self.t3.thread("a", "running", title="Fix it")
+        self.record("a", agent)
+        # A terminal of the person can have the label and the name that a row would have.
+        other = self.core.run(["cat"], name="fix-it", parent=agent, labels={"t3-threads": "a"}).facts["address"]
+        before = {each: self.core.live[each].shown() for each in (agent, other)}
+        self.start()
+        self.until(["fix-it", "fix-it-2"], lambda: sorted(each["name"] for each in self.terminals() if each["name"]))
+        os.kill(self.core.live[self.tab].program.pid, signal.SIGTERM)
+        self.until([agent, other], lambda: sorted(self.core.live))
+        self.assertEqual({each: self.core.live[each].shown() for each in (agent, other)}, before)
+        self.assertEqual({method for method, _ in self.core.calls}, {"terminal.list", "terminal.run"})
+
+    def test_a_row_that_became_a_shell_belongs_to_the_person(self):
+        """Herdr can put a shell in the place of a row that the person kept."""
+        self.t3.thread("a", "running", title="Fix it")
+        self.start()
+        self.until(["a"], lambda: list(self.rows()))
+        shell = self.core.replace(self.row("a").facts["address"], ["cat"])
+        self.reads(6)
+        self.t3.con.execute("update orchestration_v2_projection_threads set archived_at = 'x'")
+        self.t3.con.commit()
+        self.reads()
+        self.assertIsNone(shell.program.poll())
+        self.assertEqual(shell.output, b"")
+        self.assertEqual([each["labels"].get("t3-threads") for each in self.terminals()], [None, "a"])
+
+
+class Start(SidebarTest):
+    def test_the_tab_has_a_command_that_a_shell_can_run_again(self):
+        path = os.path.join(self.home, "my files", "sidebar.py")
+        command = sidebar.command_of(path, ["--url", "https://t3.example.com/a&b"], self.home)
+        self.assertEqual(command, "python3 ~/'my files/sidebar.py' --url 'https://t3.example.com/a&b'")
+        self.assertEqual(sidebar.command_of("/opt/sidebar.py", [], self.home), "python3 /opt/sidebar.py")
+
+    def test_the_command_needs_a_tab_of_herdr(self):
+        result = subprocess.run([sys.executable, os.path.join(MOD, "sidebar.py")], capture_output=True, text=True,
+                                env={"PATH": os.environ["PATH"], "HOME": self.home})
+        self.assertEqual((result.returncode, "in a tab of Herdr" in result.stderr), (1, True))
+        hidden = self.core.run([sys.executable, "-c", PROGRAM])
+        self.assertEqual(hidden.program.wait(5), 1)
+        self.until(True, lambda: b"Open a new tab" in hidden.output)
+
+    def test_an_address_that_is_not_a_web_address_is_an_error(self):
+        for address in ("t3.example.com", "https://t3.example.com/?a=1", "https://t3.example.com/#a", "https://a\x1b]0;x"):
+            result = subprocess.run([sys.executable, os.path.join(MOD, "sidebar.py"), "--url", address], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, address)
+
+
+if __name__ == "__main__":
+    unittest.main()

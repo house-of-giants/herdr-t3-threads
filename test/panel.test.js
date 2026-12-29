@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { beforeEach, test } from "node:test";
 import { cx, find, herdr, reset, settled, tick } from "./herdr_stub.js";
@@ -10,7 +11,7 @@ const source = (await readFile(new URL("main.js", folder), "utf8"))
   .replace('from "./model.js"', `from "${new URL("model.js", folder)}"`);
 const { default: T3Threads } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
 
-const thread = (id, status = "working") => ({ id, title: id, project: "p", status, record: null });
+const thread = (id, status = "working") => ({ id, title: id, project: "p", status, agent: null });
 const answer = more => ({ state: "ok", environment: "env-1", origin: "http://127.0.0.1:3773", app: false, running: true, threads: [thread("a"), thread("b"), thread("c")], ...more });
 
 async function start(given) {
@@ -46,31 +47,45 @@ test("a click while T3 Code does not run says so and opens nothing", async () =>
   assert.deepEqual([herdr.execs, herdr.opened], [[], []]);
 });
 
-const hermes = (address, more) => {
+/** Give a thread and its agent in a terminal of Herdr. */
+const withAgent = (address, local = address) => {
   const program = { key: "hermes", name: "Hermes" };
-  herdr.terminals = [{ address, created_ms: 0, program, foreground: { pid: 7, argv: ["hermes"] } }];
+  herdr.terminals = [{ address, created_ms: 5, program, foreground: { pid: 7, argv: ["hermes"] }, parent: null }];
   herdr.agents = [{ address, program, pane: "pane-9", tab: "x", tab_name: "Checkout", space_name: "Storefront" }];
-  herdr.sessions = { [address]: ["s1"] };
-  return { ...thread("a"), record: { agent: "hermes", session: "s1", terminal: null, written: 1 } };
+  return { ...thread("a"), agent: local };
 };
 
 test("a click on a group goes to the pane of its agent", async () => {
-  const panel = await start(answer({ threads: [hermes("t1")] }));
+  const panel = await start(answer({ threads: [withAgent("t1")] }));
   click(panel, "group-t1");
   assert.deepEqual(herdr.runs, [["pane.focus", { pane: "pane-9" }]]);
 });
 
-test("a thread stays under its agent when one session lookup fails", async () => {
-  const panel = await start(answer({ threads: [hermes("t1")] }));
-  herdr.sessions = null;
+test("a thread stays under its agent when one read fails", async () => {
+  const panel = await start(answer({ threads: [withAgent("t1")] }));
+  herdr.answer = null;
   await tick();
   assert.ok(find(panel.render(), "group-t1"));
 });
 
-test("with a machine in the settings, both programs run there", async () => {
-  herdr.settings = '{"machine": "box"}';
-  await start(answer({ threads: [hermes("box/t1")] }));
-  assert.deepEqual(herdr.execs.map(([, given, { on }]) => [given[2], on]), [["reader.py", "box"], ["hermes.py", "box"]]);
+test("with a machine in the settings, one program runs there and gets its terminals", async () => {
+  herdr.settings = '{"machine": "box", "data": "/srv/t3"}';
+  const panel = await start(answer({ threads: [withAgent("box/t1", "t1")] }));
+  const [[program, given, { on }], ...others] = herdr.execs;
+  assert.deepEqual([program, on, others.length], ["python3", "box", 0]);
+  assert.deepEqual(JSON.parse(given[3]).input, { data: "/srv/t3", terminals: [
+    { address: "t1", agent: "hermes", pid: 7, argv: ["hermes"], created: 5, parent: null, listed: true }] });
+  assert.ok(find(panel.render(), "group-box/t1"));
+});
+
+test("the program that the panel sends runs without a file of the mod", async () => {
+  herdr.files = name => readFile(new URL(name.split("/").pop(), folder), "utf8");
+  await start(answer());
+  const [[program, given]] = herdr.execs;
+  const options = JSON.parse(given[3]);
+  options.input = { data: "/no/such/folder", terminals: [] };
+  const said = execFileSync(program, [...given.slice(0, 3), JSON.stringify(options)], { cwd: "/", encoding: "utf8" });
+  assert.deepEqual(JSON.parse(said), { state: "not_found", data: "/no/such/folder" });
 });
 
 test("a change of the settings removes the list of the old T3 Code", async () => {

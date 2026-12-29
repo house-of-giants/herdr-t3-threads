@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""Show the active T3 Code threads in Herdr's list of agents.
+
+usage: sidebar.py [--data DIRECTORY] [--url ADDRESS]
+
+Run it in a tab of Herdr, on the machine that has T3 Code. The tab becomes the agent "T3 threads".
+Each active thread gets a row below the agent that started it, or below this tab. Close the tab or
+press Ctrl+C to stop it. All rows then go away.
+
+A row is a small terminal that this program starts in herdr-core. Its program is `cat`, which prints
+what comes through a pipe. This program has the only other end of the pipe. Thus each row ends when
+this program ends, also after `kill -9`, and this program never needs to end another terminal.
+
+Herdr does not keep a link that a terminal printed before the person opened it. Thus a second `cat`
+in each row sends the focus reports of the terminal back, and the rows then print their text again.
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import select
+import shlex
+import signal
+import socket
+import sys
+import time
+import unicodedata
+import urllib.parse
+from datetime import datetime, timezone
+
+import reader
+import threads
+
+POLL = 5  # Seconds between two reads.
+OLD = 12  # Seconds after which the last good answer is too old to show.
+
+WORDS = {"needs_you": "Needs you", "working": "Working", "waiting": "Waiting", "failed": "Failed",
+         "done": "Done", "stopped": "Stopped", "unknown": "Unknown"}
+# The states of Herdr for a row. Herdr shows `blocked` and `error` as "Needs you". All other rows are idle.
+STATES = {"needs_you": "blocked", "working": "working", "failed": "error"}
+
+# The shell opens the pipe for both directions first, because that never waits. If this program is gone
+# at that time, `cat` finds the end of the pipe at once.
+ROW = 'exec 4<>"$1" 3<"$1" 4>&- 5<>"$2"; stty -echo -icanon; cat </dev/tty >&5 & exec cat <&3'
+FOCUS_REPORTS, FOCUS = "\x1b[?1004h", b"\x1b[I"
+
+NAME_LENGTH = 32  # The limit of herdr-core.
+TRIES = 10  # How often to try the same name for a row.
+
+
+class CoreError(Exception):
+    """herdr-core refused a call. `kind` is its name for the reason."""
+
+    def __init__(self, error):
+        super().__init__(error.get("message"))
+        self.kind = (error.get("data") or {}).get("kind")
+
+
+class Core:
+    """The connection to herdr-core. It has two calls: list the terminals, and start a row."""
+
+    def __init__(self, path):
+        self.path = path
+        self.stream = None
+
+    def call(self, method, **params):
+        """Make one call. An error of the connection is an OSError, and the next call connects again."""
+        try:
+            if not self.stream:
+                with socket.socket(socket.AF_UNIX) as connection:
+                    connection.settimeout(10)
+                    connection.connect(self.path)
+                    self.stream = connection.makefile("rwb")
+            request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+            self.stream.write(json.dumps(request).encode() + b"\n")
+            self.stream.flush()
+            line = self.stream.readline()
+            if not line.endswith(b"\n"):
+                raise ConnectionError("herdr-core closed the connection")
+            answer = json.loads(line)
+        except (OSError, ValueError) as error:
+            self.stream = None
+            raise ConnectionError(f"no answer from herdr-core: {error}") from error
+        if "error" in answer:
+            raise CoreError(answer["error"])
+        return answer["result"]
+
+    def terminals(self):
+        """Give the live terminals as {address: terminal}."""
+        return {each["address"]: each for each in self.call("terminal.list")["terminals"] if each["state"] == "live"}
+
+    def start(self, name, parent, pipes, thread_id):
+        # `rm` removes the terminal when it ends. `no_notify` keeps notes about it out of the agent.
+        return self.call("terminal.run", argv=["sh", "-c", ROW, "T3 thread", *pipes], name=name, parent=parent,
+                         labels={"t3-threads": thread_id}, no_notify=True, rm=True)
+
+
+def described(terminal):
+    """Give a terminal of herdr-core in the form that threads.py needs."""
+    program, status = terminal.get("foreground") or {}, terminal.get("status") or {}
+    return {"address": terminal["address"], "agent": status.get("app"), "pid": program.get("pid"),
+            "argv": program.get("argv") or [], "created": terminal["created_ms"], "parent": terminal["parent"],
+            # Herdr lists a terminal that has a place in a tab and a program that reports a status.
+            "listed": bool(status and terminal["labels"].get("herdr.tab"))}
+
+
+def slug(text):
+    """Give the letters, digits and hyphens of a text that a name can have. Cut a long text between two words."""
+    plain = unicodedata.normalize("NFKD", text.casefold()).encode("ascii", "ignore").decode()
+    words = "-".join(re.findall(r"[a-z0-9]+", plain.replace("'", "")))
+    if len(words) <= NAME_LENGTH:
+        return words
+    return words[:NAME_LENGTH + 1].rpartition("-")[0] or words[:NAME_LENGTH]
+
+
+def name_of(thread, taken):
+    """Give a name for the row of a thread that no other live terminal has."""
+    letters = [sign for sign in unicodedata.normalize("NFKD", thread["title"]) if sign.isalpha()]
+    name = slug(thread["title"])
+    # Without most of its letters, a title has no meaning. Then the project says more.
+    if not name or sum(sign.isascii() for sign in letters) * 2 < len(letters):
+        project = slug(thread["project"] or "")[:NAME_LENGTH - 7].rstrip("-")
+        name = f"{project}-thread" if project else "thread"
+    if re.fullmatch(r"t[0-9][0-9a-z]*", name):  # herdr-core keeps this form for addresses.
+        name = f"thread-{name}"[:NAME_LENGTH]
+    number, free = 1, name
+    while free in taken:
+        number += 1
+        free = f"{name[:NAME_LENGTH - len(str(number)) - 1].rstrip('-')}-{number}"
+    return free
+
+
+def age_of(stamp, now):
+    """Say how long ago a T3 time was, or None."""
+    then = reader.time_of(stamp)
+    if not then:
+        return None
+    minutes = int((now - then).total_seconds() // 60)
+    if minutes < 1:
+        return "less than a minute"
+    if minutes < 60:
+        return f"{minutes} min"
+    hours = minutes // 60
+    return f"{hours} h" if hours < 24 else "1 day" if hours < 48 else f"{hours // 24} days"
+
+
+def links_of(thread, document, url):
+    """Give the links that open a thread, as (text, address)."""
+    path = f"{urllib.parse.quote(document['environment'], safe='')}/{urllib.parse.quote(thread['id'], safe='')}"
+    if url:
+        return [("Open in T3 Code", f"{url.rstrip('/')}/{path}")]
+    app = f"t3code://threads/{path}"
+    # Without the desktop app here, it can still be on the computer that shows Herdr.
+    if document["app"] or not document["origin"]:
+        return [("Open in T3 Code", app)]
+    return [("Open in the T3 Code app", app),
+            ("Open in a browser on this machine", f"{document['origin'].rstrip('/')}/{path}")]
+
+
+def report(state):
+    """Give the sequence that tells Herdr the state of a terminal (OSC 7501)."""
+    return f"\x1b]7501;state={state}:app=t3\x1b\\"
+
+
+def page(*lines):
+    """Give the sequence that shows only these lines, without a cursor."""
+    return "\x1b[?25l\x1b[H\x1b[2J\x1b[3J" + "\n".join(lines)
+
+
+def preview(thread, document, url, now):
+    """Give the text of a row. reader.py made the title and the project safe for a terminal."""
+    facts = [("Status", WORDS[thread["status"]]), ("For", age_of(thread["since"], now)), ("Project", thread["project"])]
+    return FOCUS_REPORTS + page(f"\x1b[1m{thread['title'][:1000]}\x1b[22m", "",
+                *(f"\x1b[2m{name:9}\x1b[22m{value}" for name, value in facts if value), "",
+                *(f"\x1b]8;;{address}\x1b\\\x1b[4m{text}\x1b[24m\x1b]8;;\x1b\\" for text, address in
+                  links_of(thread, document, url)),
+                "\x1b[2mTo open a link, hold Ctrl and click it. On a Mac, hold Cmd.\x1b[22m")
+
+
+class Pipe:
+    """A pipe with a name. The programs of the rows open it."""
+
+    def __init__(self, folder, number):
+        self.path = os.path.join(folder, str(number))
+        os.mkfifo(self.path, 0o600)
+        self.end = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)  # Both directions, because that never waits.
+
+    def close(self):
+        os.close(self.end)
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass  # Another program removed the folder.
+
+
+class Row:
+    """One row that this program started."""
+
+    def __init__(self, pipe):
+        self.pipe = pipe
+        self.state = self.text = None
+
+    def show(self, state, text):
+        """Send only a change. Each text that a terminal prints makes work for Herdr."""
+        if (state, text) != (self.state, self.text) and self.send((report(state) if state != self.state else "") + text):
+            self.state, self.text = state, text
+
+    def send(self, text):
+        """Tell if the pipe took the text. It is full when the program of the row does not read."""
+        try:
+            return os.write(self.pipe.end, text.encode()) > 0
+        except BlockingIOError:
+            return False
+
+
+def version_of(thread):
+    """Give the part of a thread that must change before a closed row comes back."""
+    return thread["status"], thread["since"]
+
+
+class Sidebar:
+    """Keep one row for each active thread."""
+
+    def __init__(self, core, address, folder):
+        self.core, self.address, self.folder = core, address, folder
+        self.focus = Pipe(folder, 0)  # All rows write their focus reports here.
+        self.rows = {}  # {thread id: Row}
+        self.names = {}  # {thread id: name}. A name stays the same while the thread is active.
+        self.closed = {}  # {thread id: version}. The rows that the person closed.
+        self.started = 0
+
+    def notice_ends(self, terminals):
+        """Forget the rows that ended. If the agent of a row still runs, the person closed the row."""
+        for thread_id, row in list(self.rows.items()):
+            own = terminals.get(row.address)
+            if own and own["pid"] == row.pid:
+                continue
+            parent = terminals.get(row.parent)
+            if parent and parent["pid"] == row.parent_pid:
+                self.closed[thread_id] = row.version
+            self.rows.pop(thread_id).pipe.close()
+
+    def clear(self):
+        while self.rows:
+            self.rows.popitem()[1].pipe.close()
+
+    def wait(self, seconds):
+        """Wait for the next read. If the person opens a row in this time, print the rows again."""
+        end = time.monotonic() + seconds
+        while select.select([self.focus.end], [], [], max(0, end - time.monotonic()))[0]:
+            if FOCUS in os.read(self.focus.end, 4096):
+                for row in self.rows.values():
+                    row.send(row.text or "")
+
+    def update(self, active, terminals, show):
+        """Make the rows the same as the active threads. `show` gives the text of a thread."""
+        listed = {thread["id"]: thread for thread in active}
+        self.closed = {each: version for each, version in self.closed.items()
+                       if each in listed and version_of(listed[each]) == version}
+        self.names = {each: name for each, name in self.names.items() if each in listed}
+        for thread_id, row in list(self.rows.items()):
+            thread = listed.get(thread_id)
+            if not thread or (thread["agent"] or self.address) != row.parent:
+                self.rows.pop(thread_id).pipe.close()  # herdr-core cannot give a terminal another parent.
+        for thread in active:
+            if thread["id"] in self.closed:
+                continue
+            row = self.rows.get(thread["id"]) or self.start(thread, terminals)
+            if row:
+                row.version = version_of(thread)
+                row.show(STATES.get(thread["status"], "idle"), show(thread))
+
+    def start(self, thread, terminals):
+        """Start the row of a thread. Give None if herdr-core refuses it now."""
+        parent = terminals.get(thread["agent"] or self.address)
+        if not parent:
+            return None
+        self.started += 1
+        row = Row(Pipe(self.folder, self.started))
+        taken = {each["name"] for each in terminals.values()} | set(self.names.values())
+        for attempt in range(TRIES * 2):
+            # The old row of this thread can need a moment to end. After that, another program has the name.
+            name = attempt < TRIES and self.names.get(thread["id"]) or name_of(thread, taken)
+            try:
+                own = self.core.start(name, parent["address"], (row.pipe.path, self.focus.path), thread["id"])
+            except CoreError as error:
+                if error.kind != "name_taken":
+                    break
+                if name != self.names.get(thread["id"]):
+                    taken.add(name)
+                time.sleep(0.05)
+            except OSError:
+                break
+            else:
+                row.address, row.pid, row.parent, row.parent_pid = own["address"], own["pid"], parent["address"], parent["pid"]
+                self.names[thread["id"]], self.rows[thread["id"]] = name, row
+                return row
+        row.pipe.close()
+        return None
+
+
+def problem_of(document):
+    """Give the reason why there are no rows, as (state of the T3 agent, title, text), or None."""
+    if document["state"] == "not_found":
+        return "error", "T3 Code not found", f"There is no T3 Code data in {reader.clean(document['data'])}. Use --data to name the directory."
+    if document["state"] == "unsupported":
+        version = f"T3 Code {document['version']}" if document.get("version") else "this T3 Code version"
+        return "error", "T3 Code version not supported", f"This program cannot read the data of {version}: {document['reason']}. Look for an update."
+    if document["running"] is False:
+        # Herdr shows `done` until the person looks at the tab. A stop is news, but not a question.
+        return "done", "T3 Code is not running", "The threads show again when T3 Code runs."
+    return None
+
+
+def summary_of(active):
+    urgent = sum(thread["status"] == "needs_you" for thread in active)
+    count = f"{len(active)} active thread{'' if len(active) == 1 else 's'}"
+    return f"{count}, {urgent} need{'s' if urgent == 1 else ''} you." if urgent else f"{count}."
+
+
+class Tab:
+    """The tab of this program. It is the agent "T3 threads" in Herdr."""
+
+    def __init__(self, command):
+        self.command, self.state, self.shown = command, None, None
+
+    def show(self, state, title, text):
+        lines = page(f"\x1b[1m{title}\x1b[22m", text, "", "To stop, close this tab or press Ctrl+C. The rows then go away.",
+                     "After a restart of the computer, start it again:", f"  {self.command}")
+        if (state, lines) == (self.state, self.shown):
+            return
+        # Herdr shows `done` only after `working`.
+        states = "" if state == self.state else report("working") + report(state) if state == "done" else report(state)
+        self.state, self.shown = state, lines
+        print(f"\x1b]0;{title}\x07{states}{lines}", end="", flush=True)
+
+
+def run(core, sidebar, tab, options):
+    good = time.monotonic()  # The time of the last complete update.
+    while True:
+        try:
+            terminals = core.terminals()
+            sidebar.notice_ends(terminals)
+            document = threads.read(options.data, [described(each) for each in terminals.values()])
+            problem = problem_of(document)
+            if problem:
+                sidebar.clear()
+            else:
+                now = datetime.now(timezone.utc)
+                sidebar.update(document["threads"], terminals, lambda thread: preview(thread, document, options.url, now))
+        except (CoreError, *threads.ERRORS) as error:
+            if time.monotonic() - good > OLD:
+                sidebar.clear()
+                tab.show("error", "Cannot read T3 Code", f"{type(error).__name__}: {reader.clean(str(error))}")
+        else:
+            good = time.monotonic()
+            tab.show(*(problem or ("idle", "T3 threads", summary_of(document["threads"]))))
+        sidebar.wait(POLL)
+
+
+def web_address(text):
+    if not re.fullmatch(r"https?://[^/?#\s]+(/[^?#\s]*)?", text) or reader.clean(text) != text:
+        raise argparse.ArgumentTypeError('use the address of T3 Code, for example https://t3.example.com, without "?" or "#"')
+    return text
+
+
+def folder_for(session):
+    """Give the folder for the pipes of this Herdr session, and its lock. A second program cannot get the lock.
+
+    The system removes the lock when this program ends, also after `kill -9`.
+    """
+    folder = os.path.join(os.path.expanduser(reader.RECORDS), "sidebar-" + urllib.parse.quote(session, safe=""))
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    lock = open(os.path.join(folder, "lock"), "a+", encoding="utf-8")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.seek(0)
+        sys.exit(f"The T3 threads already have a tab. It is terminal {reader.clean(lock.read())}. Close it first.")
+    for name in os.listdir(folder):
+        if name.isdigit():
+            os.unlink(os.path.join(folder, name))  # A program that ended with `kill -9` left this pipe.
+    return folder, lock
+
+
+def command_of(path, options, home):
+    """Give the command that starts this program again. A shell can run it."""
+    inside = path.startswith(home + "/")
+    shown = "~/" + shlex.quote(path[len(home) + 1:]) if inside else shlex.quote(path)
+    return " ".join(["python3", shown, *map(shlex.quote, options)])
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Show the active T3 Code threads in Herdr's list of agents.")
+    parser.add_argument("--data", metavar="DIRECTORY", help="the T3 Code data directory, by default T3CODE_HOME or ~/.t3")
+    parser.add_argument("--url", metavar="ADDRESS", type=web_address,
+                        help="open threads at this address of T3 Code, and not in its desktop app")
+    options = parser.parse_args()
+    address, path = os.environ.get("HC_TERMINAL_ID"), os.environ.get("HC_TERMINAL_SOCKET")
+    if not address or not path:
+        sys.exit("Run this command in a tab of Herdr, on the machine that has T3 Code.")
+    core = Core(path)
+    try:
+        own = core.terminals().get(address)
+    except (CoreError, OSError) as error:
+        sys.exit(str(error))
+    if not own or not own["labels"].get("herdr.tab"):
+        sys.exit("This terminal is not in a tab of Herdr. Open a new tab, and run the command there.")
+    folder, lock = folder_for(os.environ.get("HC_SESSION") or "default")
+    lock.truncate(0)
+    lock.write(address)
+    lock.flush()
+    for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(ending, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTSTP, signal.SIG_IGN)  # A stopped program cannot change a row that is out of date.
+    sidebar = Sidebar(core, address, folder)
+    command = command_of(os.path.abspath(__file__), sys.argv[1:], os.path.expanduser("~"))
+    try:
+        run(core, sidebar, Tab(reader.clean(command)), options)
+    finally:
+        sidebar.clear()
+        sidebar.focus.close()
+        try:
+            print("\x1b[?25h\r", flush=True)
+        except OSError:
+            pass  # The tab is closed.
+
+
+if __name__ == "__main__":
+    main()

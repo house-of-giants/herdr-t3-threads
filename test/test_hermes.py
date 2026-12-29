@@ -6,11 +6,11 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 from test_reader import MOD
 
-HERMES = os.path.join(MOD, "agents", "hermes.py")
-sys.path.insert(0, os.path.dirname(HERMES))
+sys.path.insert(0, MOD)
 import hermes  # noqa: E402
 
 
@@ -22,13 +22,11 @@ class Hermes(unittest.TestCase):
         os.makedirs(os.path.join(self.home, "terminal-sessions"))
 
     def sessions(self, **terminals):
-        """Run the program. Each terminal has the arguments of its process, or a process number with them."""
-        given = {address: {"pid": value[0], "argv": value[1]} if isinstance(value, tuple)
-                 else {"pid": os.getpid(), "argv": value} for address, value in terminals.items()}
-        result = subprocess.run([sys.executable, "-I", HERMES, json.dumps(given)], capture_output=True, text=True,
-                                env={"PATH": os.environ["PATH"], "HOME": self.home, "HERMES_HOME": self.home})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return {address: sorted(ids) for address, ids in json.loads(result.stdout).items()}
+        """Give the sessions. Each terminal has the arguments of its process, or a process number with them."""
+        given = [{"address": address, "pid": value[0], "argv": value[1]} if isinstance(value, tuple)
+                 else {"address": address, "pid": os.getpid(), "argv": value} for address, value in terminals.items()]
+        with unittest.mock.patch.dict(os.environ, HERMES_HOME=self.home):
+            return {address: sorted(ids) for address, ids in hermes.sessions(given).items()}
 
     def database(self, *rows):
         con = sqlite3.connect(os.path.join(self.home, "state.db"))

@@ -1,25 +1,18 @@
-"""Print the active T3 Code threads as one JSON line. This program only reads.
+"""Read the active threads of T3 Code. This file only reads. It must work with Python 3.9, the version of macOS.
 
-usage: python3 reader.py '{"data": "~/.t3"}'
-
-`data` is the T3 Code data directory. It can be null or missing. Then the program uses
-the T3CODE_HOME variable, or ~/.t3.
-
-The mod sends this source to `python3 -c` on the machine that has T3 Code. The program
-does not write a file. It must work with Python 3.9, the version that macOS supplies.
-
-The line has a `state`:
+`document` gives an object with a `state`:
 
   ok           `threads` is complete.
-  not_found    There is no T3 Code database in the directory `data`.
-  unsupported  The database does not have the tables that this program knows.
+  not_found    There is no T3 Code database in the data directory.
+  unsupported  The database does not have the tables that this file knows.
 
-Exit 0: the line is complete. Exit 1: a read failed, and stderr has the reason.
+An error (OSError or sqlite3.Error) means that the read failed.
 """
 import json
 import os
+import re
 import sqlite3
-import sys
+import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
 
@@ -183,6 +176,22 @@ def is_seen(ended, visited):
     return bool(end and visit and visit >= end)
 
 
+# A terminal control sequence: ESC with "[", ESC with a text that has its own end, or ESC with one sign.
+SEQUENCE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?|(?:\x1b[P\]X^_]|[\x90\x98\x9d-\x9f]).*?(?:\x07|\x1b\\|\x9c|$)"
+                      r"|\x1b[ -/]*[0-~]?", re.DOTALL)
+
+
+# Control signs, signs that change the direction of the text, and broken halves of a sign.
+HIDDEN = ("Cc", "Cf", "Cs")
+JOINERS = "\u200c\u200d"  # The letters of some languages need these two.
+
+
+def clean(text):
+    """Make one safe line of a text that another program wrote. A terminal and a tooltip can show the line."""
+    text = "".join(" " if sign.isspace() else sign for sign in SEQUENCE.sub("", text))
+    return " ".join("".join(sign for sign in text if sign in JOINERS or unicodedata.category(sign) not in HIDDEN).split())
+
+
 def record_of(folder, thread_id):
     """Give the record of the agent that started the thread, or None."""
     path = os.path.join(folder, urllib.parse.quote(thread_id, safe="") + ".json")
@@ -194,7 +203,9 @@ def record_of(folder, thread_id):
         return None
     if not isinstance(record, dict):
         return None
-    return {**{key: record.get(key) for key in ("terminal", "agent", "session")}, "written": int(written * 1000)}
+    texts = {key: value if isinstance(value, str) else None
+             for key, value in ((key, record.get(key)) for key in ("terminal", "agent", "session"))}
+    return {**texts, "written": int(written * 1000)}
 
 
 def load(path):
@@ -207,6 +218,11 @@ def load(path):
         return None
     except (OSError, ValueError):
         return {}
+
+
+def text_in(state, key):
+    """Give a text from a T3 state file, or None."""
+    return clean(state[key]) if isinstance(state.get(key), str) else None
 
 
 def is_running(server):
@@ -244,7 +260,7 @@ def document(data, records, now):
         if any(row[9] != "object" for row in rows):
             raise Unsupported("a thread has no lineage")
     except Unsupported as error:
-        return {"state": "unsupported", "reason": str(error), "version": known.get("serverVersion")}
+        return {"state": "unsupported", "reason": clean(str(error)), "version": text_in(known, "serverVersion")}
     threads = []
     for thread_id, title, project, run_status, ended, visited, until, since, watches, _ in rows:
         asked = requests.get(thread_id, [])
@@ -253,23 +269,11 @@ def document(data, records, now):
             continue
         if status in LEAVES_AFTER_VISIT and is_seen(ended, visited):
             continue
-        threads.append({"id": thread_id, "title": " ".join(title.split()) or "Untitled", "project": project,
-                        "status": status, "record": record_of(records, thread_id)})
-    return {"state": "ok", "environment": environment, "origin": known.get("origin"),
+        times = [each for _, each in asked if time_of(each)]
+        threads.append({"id": thread_id, "title": clean(title) or "Untitled", "project": clean(project or "") or None,
+                        "status": status, "since": min(times, key=time_of) if times else ended,
+                        "record": record_of(records, thread_id)})
+    return {"state": "ok", "environment": environment, "origin": text_in(known, "origin"),
             "app": os.path.exists(os.path.join(state, "desktop-host-scope")),
             "running": is_running(server), "threads": threads}
 
-
-def main():
-    options = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
-    data = os.path.expanduser(options.get("data") or os.environ.get("T3CODE_HOME") or "~/.t3")
-    try:
-        print(json.dumps(document(data, os.path.expanduser(RECORDS), datetime.now(timezone.utc))))
-    except (OSError, sqlite3.Error) as error:
-        print(f"{type(error).__name__}: {error}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

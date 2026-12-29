@@ -1,10 +1,4 @@
-"""Print the Hermes Agent sessions of each Herdr terminal as one JSON line. This program only reads.
-
-usage: python3 hermes.py '{"t3": {"pid": 4242, "argv": ["hermes", "--resume", "20260101_a1b2"]}}'
-
-The input has the program that runs in each terminal. The output has the sessions that
-belong to that program: {"t3": ["20260101_a1b2", "20260101_c3d4"]}. A terminal is missing
-from the output when its session is not known.
+"""Find the Hermes Agent sessions of Herdr terminals. This file only reads.
 
 Hermes starts a new session id when it compresses a long conversation, and a subagent has
 its own id. All these ids belong to one agent. ~/.hermes/state.db has the links between them.
@@ -14,7 +8,6 @@ import json
 import os
 import sqlite3
 import subprocess
-import sys
 import time
 import urllib.parse
 
@@ -108,21 +101,20 @@ def family(home, session):
         con.close()
 
 
-def main():
+def sessions(terminals):
+    """Give {address: [session ids]} for terminals of Hermes. An address is missing when its session is not known.
+
+    Each terminal has its `address`, and the `pid` and the `argv` of the program in it.
+    """
     home = os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes")
-    terminals = json.loads(sys.argv[1])
-    running = processes([terminal["pid"] for terminal in terminals.values()]) if terminals else {}
-    sessions = {}
-    for address, terminal in terminals.items():
+    running = processes([terminal["pid"] for terminal in terminals]) if terminals else {}
+    found = {}
+    for terminal in terminals:
         process = running.get(terminal["pid"])
         if not process:
             continue
         # The option keeps its first value after /new. Thus the breadcrumb comes first.
         session = breadcrumb(home, *process) or resumed(terminal["argv"])
         if session:
-            sessions[address] = family(home, session)
-    print(json.dumps(sessions))
-
-
-if __name__ == "__main__":
-    main()
+            found[terminal["address"]] = family(home, session)
+    return found

@@ -1,11 +1,6 @@
 // The rules of the panel: settings, matching, links and texts. This file has no Herdr calls,
 // so `node --test` can run it.
 
-/** Agents that have more than one session in the same terminal over time. The key is the key of
- *  the program in Herdr, and `agents/<key>.py` finds the sessions. Add a line here and a file there
- *  to support another agent. */
-export const AGENTS = ["hermes"];
-
 export const STATUS = {
   needs_you: "Needs you",
   working: "Working",
@@ -40,52 +35,17 @@ export function settingsOf(text) {
 export const addressOn = (machine, terminal) => machine ? `${machine}/${terminal}` : terminal;
 const machineOf = address => address.includes("/") ? address.slice(0, address.lastIndexOf("/")) : null;
 
-/** The input of `agents/<agent>.py`: the program in each terminal of this agent on the T3 machine. */
-export function programsOf(agent, terminals, machine) {
-  const found = {};
-  for (const terminal of terminals) {
-    if (terminal.program?.key !== agent || !terminal.foreground?.pid || machineOf(terminal.address) !== machine) continue;
-    found[terminal.address] = { pid: terminal.foreground.pid, argv: terminal.foreground.argv ?? [] };
-  }
-  return found;
-}
-
-/** Keep the sessions of the programs that still run, and forget the others. Then a program that takes
- *  a terminal does not get the threads of the program before it, also when a lookup is old or failed.
- *  `lookups` is { agent: { programs, sessions } }, with the input and the output of `agents/<agent>.py`. */
-export function sessionsNow(lookups, terminals, machine) {
-  return Object.fromEntries(Object.entries(lookups).map(([agent, { programs, sessions }]) => {
-    const now = programsOf(agent, terminals, machine);
-    const isSame = ([address]) => now[address] && JSON.stringify(now[address]) === JSON.stringify(programs[address]);
-    return [agent, Object.fromEntries(Object.entries(sessions).filter(isSame))];
+/** Give the live terminals of the T3 machine in the form that threads.py needs. That file has the
+ *  rule for the agent of a thread. An argument with a long prompt does not go there, because the
+ *  system limits the size of the input. */
+export function terminalsOf(terminals, agents, machine) {
+  const listed = new Set(agents.map(agent => agent.address));
+  const local = address => address?.slice(machine ? machine.length + 1 : 0) ?? null;
+  return terminals.filter(terminal => machineOf(terminal.address) === machine).map(terminal => ({
+    address: local(terminal.address), agent: terminal.program?.key ?? null,
+    pid: terminal.foreground?.pid ?? null, argv: (terminal.foreground?.argv ?? []).map(each => each.length > 4000 ? "" : each),
+    created: terminal.created_ms ?? 0, parent: local(terminal.parent), listed: listed.has(terminal.address),
   }));
-}
-
-/** Give the terminal that a record names, or null when it is not certain.
- *  `sessions` is { agent: { address: [session id] } }. */
-export function terminalOf(record, { terminals, sessions, machine }) {
-  if (record?.session) {
-    const owners = Object.entries(sessions[record.agent] ?? {}).filter(([, ids]) => ids.includes(record.session));
-    // The same session in two terminals has no clear owner.
-    return owners.length === 1 ? owners[0][0] : null;
-  }
-  if (!record?.terminal) return null;
-  const address = addressOn(machine, record.terminal);
-  const terminal = terminals.find(each => each.address === address);
-  // A terminal that is newer than the record is a different terminal with the same address.
-  return terminal && !(terminal.created_ms > record.written) ? address : null;
-}
-
-/** Give the agent that Herdr lists for a terminal. A helper belongs to the agent that started it. */
-function listedAgent(address, agents, terminals) {
-  const passed = new Set();
-  while (address && !passed.has(address)) {
-    const agent = agents.find(each => each.address === address);
-    if (agent) return agent;
-    passed.add(address);
-    address = terminals.find(each => each.address === address)?.parent;
-  }
-  return null;
 }
 
 /** The key of the T3 group. The other groups have a terminal address as their key, for example `t3`. */
@@ -93,13 +53,11 @@ export const OTHERS = "others";
 
 /** Put each thread in one group. The groups have the order of Herdr's agents, and the T3 group is last.
  *  Threads that need the person come first in their group. */
-export function groupsOf(threads, live) {
-  const groups = new Map(live.agents.map(agent => [agent.address, { key: agent.address, agent, threads: [] }]));
+export function groupsOf(threads, agents, machine) {
+  const groups = new Map(agents.map(agent => [agent.address, { key: agent.address, agent, threads: [] }]));
   const others = { key: OTHERS, agent: null, threads: [] };
   for (const thread of threads) {
-    const address = terminalOf(thread.record, live);
-    const agent = address && listedAgent(address, live.agents, live.terminals);
-    (agent ? groups.get(agent.address) : others).threads.push(thread);
+    (thread.agent && groups.get(addressOn(machine, thread.agent)) || others).threads.push(thread);
   }
   return [...groups.values(), others].filter(group => group.threads.length).map(group => ({
     ...group, threads: [...group.threads.filter(needsYou), ...group.threads.filter(thread => !needsYou(thread))],
@@ -141,20 +99,16 @@ export function ageOf(ms) {
 const isText = value => typeof value === "string";
 const isRow = value => isText(value?.id) && isText(value.title) && isText(value.status);
 
-/** Tell if a value is a complete answer of reader.py. */
+/** Tell if a value is a complete answer of threads.py. */
 export const isDocument = value => value?.state === "ok"
   ? isText(value.environment) && Array.isArray(value.threads) && value.threads.every(isRow)
   : ["not_found", "unsupported"].includes(value?.state);
 
-/** Tell if a value is an answer of `agents/<agent>.py`. */
-export const isSessions = value => value !== null && typeof value === "object" && !Array.isArray(value)
-  && Object.values(value).every(ids => Array.isArray(ids) && ids.every(isText));
-
 /** Read the answer of a Python program. A login script on another machine can print lines before it. */
-export function answerOf(stdout, isAnswer) {
+export function answerOf(stdout) {
   let answer;
   try { answer = JSON.parse(stdout.trim().split("\n").pop()); } catch {}
-  if (answer === undefined || !isAnswer(answer)) throw { stderr: "The answer of python3 is not complete." };
+  if (answer === undefined || !isDocument(answer)) throw { stderr: "The answer of python3 is not complete." };
   return answer;
 }
 

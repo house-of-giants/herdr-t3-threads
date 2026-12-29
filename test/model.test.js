@@ -1,81 +1,38 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerOf, groupsOf, isDocument, isSessions, labelOf, linkOf, messageOf, problemOf, programsOf, sessionsNow, settingsOf, shownThreads, warningOf } from "../mods/t3-threads/model.js";
+import { answerOf, groupsOf, labelOf, linkOf, messageOf, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "../mods/t3-threads/model.js";
 
-const thread = (id, record, status = "working") => ({ id, status, record: record && { terminal: null, agent: null, session: null, written: 1000, ...record } });
-const terminal = (address, more) => ({ address, created_ms: 500, ...more });
-const live = more => ({
-  agents: [{ address: "t1" }, { address: "t2" }],
-  terminals: [terminal("t1"), terminal("t2")],
-  sessions: {}, machine: null, ...more,
-});
-/** Give the groups as { key: [thread id] }. */
-const grouped = (threads, more) => Object.fromEntries(groupsOf(threads, live(more)).map(group => [group.key, group.threads.map(each => each.id)]));
+const thread = (id, agent = null, status = "working") => ({ id, status, agent });
+/** Give the groups as [[key, [thread id]]]. */
+const grouped = (threads, agents, machine = null) =>
+  groupsOf(threads, agents.map(address => ({ address })), machine).map(group => [group.key, group.threads.map(each => each.id)]);
 
-test("a thread shows one time, under the agent in its record or in the T3 group", () => {
-  const threads = [thread("a", { terminal: "t2" }), thread("b", null), thread("c", { terminal: "t1" }), thread("d", { terminal: "t2" }), thread("e", { terminal: "t9" })];
-  assert.deepEqual(grouped(threads), { t1: ["c"], t2: ["a", "d"], others: ["b", "e"] });
+test("a thread shows one time, under its agent or in the T3 group", () => {
+  const threads = [thread("a", "t2"), thread("b"), thread("c", "t1"), thread("d", "t2"), thread("closed since the read", "t9")];
+  assert.deepEqual(grouped(threads, ["t1", "t2", "t5"]), [["t1", ["c"]], ["t2", ["a", "d"]], ["others", ["b", "closed since the read"]]]);
 });
 
 test("the agent in terminal t3 has its own group and not the T3 group", () => {
-  const more = { agents: [{ address: "t3" }], terminals: [terminal("t3")] };
-  assert.deepEqual(grouped([thread("a", { terminal: "t3" }), thread("b")], more), { t3: ["a"], others: ["b"] });
+  assert.deepEqual(grouped([thread("a", "t3"), thread("b")], ["t3"]), [["t3", ["a"]], ["others", ["b"]]]);
 });
 
-test("groups have the order of the agents, T3 is last, and an agent without threads has no group", () => {
-  const groups = groupsOf([thread("a"), thread("b", { terminal: "t2" })], live());
-  assert.deepEqual(groups.map(group => group.key), ["t2", "others"]);
-  assert.deepEqual(groups.map(group => group.agent?.address), ["t2", undefined]);
+test("with T3 on another machine, an agent is on that machine", () => {
+  assert.deepEqual(grouped([thread("a", "t1")], ["t1", "box/t1"], "box"), [["box/t1", ["a"]]]);
 });
 
-test("a session stays with its agent after a resume in another tab", () => {
-  const threads = [thread("a", { agent: "hermes", session: "s1" })];
-  assert.deepEqual(grouped(threads, { sessions: { hermes: { t1: ["s0", "s1"] } } }), { t1: ["a"] });
-  assert.deepEqual(grouped(threads, { sessions: { hermes: { t1: ["s5"], t2: ["s1", "s2"] } } }), { t2: ["a"] });
-});
-
-test("a session that is closed, in two tabs or of another agent goes to the T3 group", () => {
-  const threads = [thread("a", { agent: "hermes", session: "s1" })];
-  for (const sessions of [{}, { hermes: {} }, { hermes: { t1: ["s1"], t2: ["s1"] } }, { other: { t1: ["s1"] } }]) {
-    assert.deepEqual(grouped(threads, { sessions }), { others: ["a"] });
-  }
-});
-
-test("a new terminal with an old address does not get the thread", () => {
-  assert.deepEqual(grouped([thread("a", { terminal: "t1", written: 499 })]), { others: ["a"] });
-  assert.deepEqual(grouped([thread("a", { terminal: "t1", written: 500 })]), { t1: ["a"] });
-});
-
-test("a thread from a helper goes to the agent that started the helper", () => {
-  const terminals = [terminal("t1"), terminal("t5", { parent: "t1" }), terminal("t6", { parent: "t5" }), terminal("t7"), terminal("t8", { parent: "t8" })];
-  const threads = [thread("a", { terminal: "t6" }), thread("shell", { terminal: "t7" }), thread("loop", { terminal: "t8" })];
-  assert.deepEqual(grouped(threads, { terminals }), { t1: ["a"], others: ["shell", "loop"] });
-});
-
-test("with T3 on another machine, a terminal is on that machine", () => {
-  const more = { agents: [{ address: "t1" }, { address: "box/t1" }], terminals: [terminal("t1"), terminal("box/t1")], machine: "box" };
-  assert.deepEqual(grouped([thread("a", { terminal: "t1" })], more), { "box/t1": ["a"] });
-});
-
-test("only programs of the agent on the T3 machine go to the session lookup", () => {
-  const hermes = { program: { key: "hermes" }, foreground: { pid: 7, argv: ["hermes"], cwd: "/private" } };
-  const terminals = [terminal("t1", hermes), terminal("box/t2", hermes), terminal("t3", { ...hermes, program: { key: "claude" } }), terminal("t4", { ...hermes, foreground: null })];
-  assert.deepEqual(programsOf("hermes", terminals, null), { t1: { pid: 7, argv: ["hermes"] } });
-  assert.deepEqual(programsOf("hermes", terminals, "box"), { "box/t2": { pid: 7, argv: ["hermes"] } });
-});
-
-test("the sessions of a program are gone when another program takes its terminal", () => {
-  const runs = (address, pid, argv) => terminal(address, { program: { key: "hermes" }, foreground: { pid, argv } });
-  const before = [runs("t1", 7, ["hermes"]), runs("t2", 8, ["hermes"]), runs("t4", 9, ["hermes"])];
-  const lookups = { hermes: { programs: programsOf("hermes", before, null), sessions: { t1: ["s1"], t2: ["s2"], t4: ["s4"] } } };
-  assert.deepEqual(sessionsNow(lookups, before, null), { hermes: { t1: ["s1"], t2: ["s2"], t4: ["s4"] } });
-  const now = [runs("t1", 7, ["hermes"]), runs("t2", 12, ["hermes"]), terminal("t4", { program: { key: "claude" }, foreground: { pid: 9, argv: ["claude"] } })];
-  assert.deepEqual(sessionsNow(lookups, now, null), { hermes: { t1: ["s1"] } });
+test("threads.py gets the terminals of the T3 machine with their addresses there", () => {
+  const program = { key: "hermes", name: "Hermes" }, foreground = { pid: 7, argv: ["hermes", "x".repeat(5000)], cwd: "/private" };
+  const terminals = [{ address: "t1", created_ms: 5 }, { address: "box/t2", created_ms: 6, program, foreground, parent: "box/t4" }, { address: "box/t4", created_ms: 4 }];
+  const agents = [{ address: "box/t4" }, { address: "t2" }];
+  assert.deepEqual(terminalsOf(terminals, agents, "box"), [
+    { address: "t2", agent: "hermes", pid: 7, argv: ["hermes", ""], created: 6, parent: "t4", listed: false },
+    { address: "t4", agent: null, pid: null, argv: [], created: 4, parent: null, listed: true }]);
+  assert.deepEqual(terminalsOf(terminals, agents, null).map(each => [each.address, each.listed]), [["t1", false]]);
 });
 
 test("a thread that needs you is first in its group, and a fold does not hide it", () => {
   const threads = [thread("a"), thread("b", null, "done"), thread("c", null, "needs_you"), thread("d", null, "failed"), thread("e", null, "needs_you")];
-  const [group] = groupsOf(threads, live());
+  const [group] = groupsOf(threads, [], null);
   assert.deepEqual(shownThreads(group, false).map(each => each.id), ["c", "e", "a", "b", "d"]);
   assert.deepEqual(shownThreads(group, true).map(each => each.id), ["c", "e"]);
 });
@@ -153,17 +110,13 @@ test("a failed read shows its own problem and not the last answer without a list
 });
 
 test("the answer is the last line, and a different answer is not a problem of the connection", () => {
-  const row = { id: "a", title: "A", status: "working", record: null };
+  const row = { id: "a", title: "A", status: "working", agent: null };
   const answer = { state: "ok", environment: "env-1", threads: [row] };
-  assert.deepEqual(answerOf(`Welcome to box\n${JSON.stringify(answer)}\n`, isDocument), answer);
-  assert.deepEqual(answerOf('{"state": "not_found", "data": "~/.t3"}', isDocument).data, "~/.t3");
-  assert.deepEqual(answerOf('{"t1": ["s1"]}', isSessions), { t1: ["s1"] });
-  for (const [text, isAnswer] of [["", isDocument], ["Welcome to box", isDocument], [`${JSON.stringify(answer)}\n{}`, isDocument],
-    ['{"state": "ok"}', isDocument], ["null", isDocument],
-    ['{"state": "ok", "threads": []}', isDocument], ['{"state": "ok", "environment": "e", "threads": [null]}', isDocument],
-    ['{"state": "ok", "environment": "e", "threads": [{"id": "a"}]}', isDocument],
-    ["null", isSessions], ["[]", isSessions], ['{"t1": "s1"}', isSessions], ['{"t1": [null]}', isSessions]]) {
-    assert.throws(() => answerOf(text, isAnswer), error => problemOf(error, "box").title === "Cannot read T3 Code", text);
+  assert.deepEqual(answerOf(`Welcome to box\n${JSON.stringify(answer)}\n`), answer);
+  assert.deepEqual(answerOf('{"state": "not_found", "data": "~/.t3"}').data, "~/.t3");
+  for (const text of ["", "Welcome to box", `${JSON.stringify(answer)}\n{}`, "null", '{"state": "ok"}', '{"state": "ok", "threads": []}',
+    '{"state": "ok", "environment": "e", "threads": [null]}', '{"state": "ok", "environment": "e", "threads": [{"id": "a"}]}']) {
+    assert.throws(() => answerOf(text), error => problemOf(error, "box").title === "Cannot read T3 Code", text);
   }
 });
 

@@ -7,6 +7,9 @@ import unittest
 
 from test_reader import MOD, ReaderTest
 
+sys.path.insert(0, MOD)
+import reader  # noqa: E402
+
 RECORD = os.path.join(MOD, "record.py")
 CLEAN = {"PATH": os.environ["PATH"]}
 
@@ -18,8 +21,7 @@ class Record(ReaderTest):
 
     def recorded(self, thread_id):
         """Give the record as the reader sees it."""
-        records = {row["id"]: row["record"] for row in self.read()["threads"]}
-        record = records[thread_id]
+        record = reader.record_of(os.path.join(self.home, ".local/state/herdr-t3-threads"), thread_id)
         if record:
             self.assertAlmostEqual(record.pop("written") / 1000, time.time(), delta=60)
         return record

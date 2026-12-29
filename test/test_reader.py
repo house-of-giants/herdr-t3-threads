@@ -9,8 +9,6 @@ import unittest
 from t3_data import T3, at
 
 MOD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mods", "t3-threads")
-with open(os.path.join(MOD, "reader.py"), encoding="utf-8") as source:
-    READER = source.read()
 
 LONG_AGO, FAR_AHEAD = "2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z"
 
@@ -24,9 +22,9 @@ class ReaderTest(unittest.TestCase):
         self.addCleanup(self.t3.con.close)
 
     def run_reader(self, **options):
-        """Run the program in the same way as the mod."""
+        """Run the program that gives the threads."""
         env = {"HOME": self.home, "PATH": os.environ["PATH"], **options.pop("env", {})}
-        return subprocess.run([sys.executable, "-I", "-c", READER, json.dumps(options)],
+        return subprocess.run([sys.executable, os.path.join(MOD, "threads.py"), json.dumps(options)],
                               capture_output=True, text=True, env=env)
 
     def read(self, **options):
@@ -188,6 +186,34 @@ class Listing(ReaderTest):
         self.t3.thread("b", "completed", title=" ", project="gone")
         rows = {row["id"]: (row["title"], row["project"]) for row in self.read()["threads"]}
         self.assertEqual(rows, {"a": ("Fix the checkout", "Storefront"), "b": ("Untitled", None)})
+
+    def test_a_title_cannot_control_a_terminal(self):
+        titles = {
+            "color": ("Fix \x1b[1;31mred\x1b[0m text", "Fix red text"),
+            "window title": ("One\x1b]0;owned\x07 two\x1b]0;owned\x1b\\ three", "One two three"),
+            "link": ("\x1b]8;;https://bad.example.com\x1b\\Click\x1b]8;;\x1b\\", "Click"),
+            "8-bit": ("a\x9b2Jb\x9d0;owned\x9cc", "abc"),
+            "cut": ("Start\x1b]0;never ends", "Start"),
+            "reset": ("a\x1bcb\x1b(0c\x1b", "abc"),
+            "single": ("a\x00b\x07c\x08d\x7fe\x85f", "abcde f"),
+            "direction": ("abc\u202egnp.exe\u2066", "abcgnp.exe"),
+            "other languages": ("修复 Größe می\u200cخواهم 👩\u200d💻", "修复 Größe می\u200cخواهم 👩\u200d💻"),
+        }
+        for name, (title, _) in titles.items():
+            self.t3.project(name, title)
+            self.t3.thread(name, "running", title=title, project=name)
+        rows = {row["id"]: (row["title"], row["project"]) for row in self.read()["threads"]}
+        self.assertEqual(rows, {name: (safe, safe) for name, (_, safe) in titles.items()})
+
+    def test_the_time_of_a_status_is_the_start_of_the_wait_for_the_person_or_the_end_or_the_start_of_the_run(self):
+        self.t3.thread("asks", ("running", 1, 0))
+        self.t3.request("asks", minute=8)
+        self.t3.request("asks", "approval_request", minute=6)
+        self.t3.thread("works", ("completed", 1, 2), ("running", 3, 0))
+        self.t3.thread("failed", ("failed", 4, 9))
+        self.t3.thread("no run")
+        times = {row["id"]: row["since"] for row in self.read()["threads"]}
+        self.assertEqual(times, {"asks": at(6), "works": at(3), "failed": at(9), "no run": None})
 
 
 class Source(ReaderTest):

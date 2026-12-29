@@ -3,7 +3,7 @@
 /** What Herdr has and what the panel did. */
 export const herdr = {};
 export function reset() {
-  Object.assign(herdr, { visible: true, answer: null, execs: [], opened: [], notices: [], draws: 0, timers: [], tasks: [], runs: [], agents: [], terminals: [], settings: null });
+  Object.assign(herdr, { visible: true, answer: null, execs: [], opened: [], notices: [], draws: 0, timers: [], tasks: [], runs: [], agents: [], terminals: [], settings: null, files: async () => "" });
   globalThis.localStorage = { getItem: () => null, setItem() {} };
 }
 
@@ -45,10 +45,9 @@ export const agents = () => herdr.agents, terminals = () => herdr.terminals, spa
 export const theme = () => new Proxy({}, { get: () => "#000000" });
 export const appHome = () => "", checking = () => false, run = (...given) => { herdr.runs.push(given); };
 export const window = () => ({ visible: herdr.visible, platform: "linux" });
-export const readTextFile = async name => name.endsWith("settings.json") ? herdr.settings : name.split("/").pop();
+export const readTextFile = async name => name.endsWith("settings.json") ? herdr.settings : herdr.files(name);
 export const notify = notice => herdr.notices.push(notice);
 export const exec = async (...given) => {
   herdr.execs.push(given);
-  const answer = given[1][2] === "hermes.py" ? herdr.sessions : herdr.answer;
-  return { code: answer ? 0 : 1, stdout: JSON.stringify(answer), stderr: "" };
+  return { code: herdr.answer ? 0 : 1, stdout: JSON.stringify(herdr.answer), stderr: "" };
 };

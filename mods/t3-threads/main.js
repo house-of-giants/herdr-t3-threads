@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, checking, exec, notify, props, readTextFile, run, settings, spaces, terminals, theme, window } from "herdr";
-import { AGENTS, OTHERS, STATUS, answerOf, groupsOf, isDocument, isSessions, labelOf, linkOf, messageOf, needsYou, problemOf, programsOf, sessionsNow, settingsOf, shownThreads, warningOf } from "./model.js";
+import { OTHERS, STATUS, answerOf, groupsOf, labelOf, linkOf, messageOf, needsYou, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "./model.js";
 
 const MOD = "mods/t3-threads";
 const POLL = 5000;
@@ -10,14 +10,23 @@ const NARROW = 210; // Below this width at a zoom of 1, a row has no status word
 
 const file = name => readTextFile(`${appHome()}/${MOD}/${name}`);
 
-/** Run one of the Python programs of this mod on the machine that has T3 Code. `-c` sends the
- *  source, so there is no copy of the program on that machine. `-I` keeps its folders out of it. */
-async function python(name, input, isAnswer, machine) {
-  const source = await file(name);
-  const result = await exec("python3", ["-I", "-c", source, JSON.stringify(input)], { on: machine, timeout: 20000 })
+// Each file is a module for the files after it. The last one is the program.
+const SOURCES = ["reader.py", "hermes.py", "threads.py"];
+const RUN = `import json, sys, types
+given = json.loads(sys.argv[1])
+for name, source in given["sources"]:
+    module = sys.modules[name[:-3]] = types.ModuleType(name[:-3])
+    exec(compile(source, name, "exec"), module.__dict__)
+sys.exit(module.main(json.dumps(given["input"])))`;
+
+/** Read the threads on the machine that has T3 Code. The sources go there as an argument, so there is
+ *  no copy of a program on that machine. `-I` keeps the folders of that machine out of the program. */
+async function readThreads(input, machine) {
+  const sources = await Promise.all(SOURCES.map(async name => [name, await file(name)]));
+  const result = await exec("python3", ["-I", "-c", RUN, JSON.stringify({ sources, input })], { on: machine, timeout: 20000 })
     .catch(error => { throw { error: String(error?.message ?? error) }; });
   if (result.code !== 0) throw result;
-  return answerOf(result.stdout, isAnswer);
+  return answerOf(result.stdout);
 }
 
 function folds() {
@@ -28,10 +37,9 @@ export default class T3Threads extends View {
   init(_props, cx) {
     this.settings = settingsOf(null).settings;
     this.settingsError = null;
-    this.document = null; // The last complete answer of reader.py.
+    this.document = null; // The last complete answer of threads.py.
     this.readAt = 0;
     this.problem = null; // Why the last read failed.
-    this.lookups = {}; // The last answer of each `agents/<agent>.py`, with its input.
     this.width = 280;
     this.reads = false;
     this.drawn = null; // What the last draw showed.
@@ -57,7 +65,7 @@ export default class T3Threads extends View {
 
   /** Draw only a change, because each redraw of a mod draws the full window. */
   update(cx) {
-    const now = JSON.stringify([this.document, this.problem, this.lookups, this.settings, this.settingsError, this.warning()]);
+    const now = JSON.stringify([this.document, this.problem, this.settings, this.settingsError, this.warning()]);
     if (now === this.drawn) return;
     this.drawn = now;
     cx.notify();
@@ -70,24 +78,12 @@ export default class T3Threads extends View {
     // A list from the T3 Code of the old settings is not an old list. It is a wrong list.
     if (JSON.stringify(given) !== JSON.stringify(this.settings)) this.document = null;
     this.settings = given;
-    const [document, problem] = await Promise.all([
-      python("reader.py", { data: given.data }, isDocument, given.machine)
-        .then(document => [document, null], error => [null, problemOf(error, given.machine)]),
-      ...AGENTS.map(agent => this.readSessions(agent)),
-    ]).then(answers => answers[0]);
-    this.problem = problem;
-    if (document) {
-      this.document = document;
-      this.readAt = Date.now();
-    }
-  }
-
-  async readSessions(agent) {
-    const programs = programsOf(agent, terminals(), this.settings.machine);
     try {
-      const sessions = Object.keys(programs).length ? await python(`agents/${agent}.py`, programs, isSessions, this.settings.machine) : {};
-      this.lookups[agent] = { programs, sessions };
-    } catch {} // The last answer stays. Thus a thread does not move between groups after one failure.
+      const live = terminalsOf(terminals(), agents(), given.machine);
+      this.document = await readThreads({ data: given.data, terminals: live }, given.machine);
+      this.readAt = Date.now();
+      this.problem = null;
+    } catch (error) { this.problem = problemOf(error, given.machine); }
   }
 
   warning() {
@@ -202,7 +198,7 @@ export default class T3Threads extends View {
     const message = messageOf({ document: this.document, problem: this.problem, settingsError: this.settingsError, machine: this.settings.machine, rows: threads.length });
     const warning = message ? null : this.warning();
     const folded = folds();
-    const groups = message ? [] : groupsOf(threads, { agents: agents(), terminals: terminals(), sessions: sessionsNow(this.lookups, terminals(), this.settings.machine), machine: this.settings.machine });
+    const groups = message ? [] : groupsOf(threads, agents(), this.settings.machine);
     return v_flex().id("t3-threads").size_full().text_size(13).text_color(t.foreground)
       .when(!props()?.overlay, el => el.bg(t.chrome)) // Herdr draws the background of an overlay.
       .on_size_change((size, cx) => {
