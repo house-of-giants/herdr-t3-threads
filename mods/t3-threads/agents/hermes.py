@@ -1,0 +1,103 @@
+"""Print the Hermes Agent sessions of each Herdr terminal as one JSON line. This program only reads.
+
+usage: python3 hermes.py '{"t3": {"pid": 4242, "argv": ["hermes", "--resume", "20260101_a1b2"]}}'
+
+The input has the program that runs in each terminal. The output has the sessions that
+belong to that program: {"t3": ["20260101_a1b2", "20260101_c3d4"]}. A terminal is missing
+from the output when its session is not known.
+
+Hermes starts a new session id when it compresses a long conversation, and a subagent has
+its own id. All these ids belong to one agent. ~/.hermes/state.db has the links between them.
+"""
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.parse
+
+# Hermes can start itself again through `python3 -c`. Then the option is in a Python list in one argument.
+RESUME = re.compile(r"""(?:^|['"\s])(?:--resume|-r)['"]?(?:=|,\s*|\s+)['"]?(\w[\w.:-]*)""")
+
+# A branch or a reset has a parent session, but it is a different conversation.
+SAME_AGENT = """source is not 'tool' and case when json_valid(model_config) then
+  json_extract(model_config, '$._branched_from') is null and json_extract(model_config, '$._reset_from') is null
+  else 1 end"""
+
+FAMILY = f"""with recursive
+up(id) as (select ?1 union
+  select s.parent_session_id from up join sessions s on s.id = up.id
+  where s.parent_session_id is not null and {SAME_AGENT}),
+family(id) as (select id from up union
+  select s.id from family join sessions s on s.parent_session_id = family.id where {SAME_AGENT})
+select id from family"""
+
+
+def processes(pids):
+    """Give the terminal device and the start time of each process. `ps` is the same on Linux and macOS."""
+    command = ["ps", "-o", "pid=,tty=,etime=", "-p", ",".join(map(str, pids))]
+    found = {}
+    for line in subprocess.run(command, capture_output=True, text=True, timeout=5).stdout.splitlines():
+        pid, tty, elapsed = line.split()
+        days, _, clock = elapsed.rpartition("-")
+        seconds = int(days or 0) * 86400
+        for place, part in enumerate(reversed(clock.split(":"))):
+            seconds += int(part) * 60 ** place
+        found[int(pid)] = tty, time.time() - seconds
+    return found
+
+
+def breadcrumb(home, tty, started):
+    """Give the session that Hermes last wrote for a terminal device, or None.
+
+    Hermes writes this file at each start, /new and /resume. An older file than the
+    process is from an earlier program on a device with the same name.
+    """
+    try:
+        name = "tty-dev-" + tty.replace("/", "-")
+        with open(os.path.join(home, "terminal-sessions", name), encoding="utf-8") as file:
+            crumb = json.load(file)
+        # `ps` gives full seconds.
+        return crumb["session_id"] if crumb["ts"] >= started - 2 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def resumed(argv):
+    match = RESUME.search("\n".join(argv))
+    return match and match.group(1)
+
+
+def family(home, session):
+    """Give all the session ids of the agent that has this session."""
+    database = os.path.join(home, "state.db")
+    try:
+        con = sqlite3.connect(f"file:{urllib.parse.quote(database)}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return [session]
+    try:
+        return [row[0] for row in con.execute(FAMILY, (session,))]
+    except sqlite3.Error:
+        return [session]
+    finally:
+        con.close()
+
+
+def main():
+    home = os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes")
+    terminals = json.loads(sys.argv[1])
+    running = processes([terminal["pid"] for terminal in terminals.values()]) if terminals else {}
+    sessions = {}
+    for address, terminal in terminals.items():
+        process = running.get(terminal["pid"])
+        # The option keeps its first value after /new. Thus the breadcrumb comes first.
+        session = process and breadcrumb(home, *process) or resumed(terminal["argv"])
+        if session:
+            sessions[address] = family(home, session)
+    print(json.dumps(sessions))
+
+
+if __name__ == "__main__":
+    main()

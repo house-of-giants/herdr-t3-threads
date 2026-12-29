@@ -1,0 +1,256 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from t3_data import T3, at
+
+MOD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mods", "t3-threads")
+with open(os.path.join(MOD, "reader.py"), encoding="utf-8") as source:
+    READER = source.read()
+
+LONG_AGO, FAR_AHEAD = "2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z"
+
+
+class ReaderTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = folder.name
+        self.t3 = T3(os.path.join(self.home, ".t3"))
+        self.addCleanup(self.t3.con.close)
+
+    def run_reader(self, **options):
+        """Run the program in the same way as the mod."""
+        env = {"HOME": self.home, "PATH": os.environ["PATH"], **options.pop("env", {})}
+        return subprocess.run([sys.executable, "-I", "-c", READER, json.dumps(options)],
+                              capture_output=True, text=True, env=env)
+
+    def read(self, **options):
+        result = self.run_reader(**options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def statuses(self):
+        document = self.read()
+        self.assertEqual(document["state"], "ok", document)
+        return {thread["id"]: thread["status"] for thread in document["threads"]}
+
+
+class Status(ReaderTest):
+    def test_the_newest_run_gives_the_status(self):
+        for status in ("queued", "preparing", "starting", "running", "waiting", "completed", "failed",
+                       "interrupted", "cancelled", "rolled_back"):
+            self.t3.thread(status, "failed", status)
+        self.assertEqual(self.statuses(), {
+            "queued": "working", "preparing": "working", "starting": "working", "running": "working",
+            "waiting": "working", "completed": "done", "failed": "failed", "interrupted": "stopped",
+            "cancelled": "stopped", "rolled_back": "stopped"})
+
+    def test_a_new_run_status_is_unknown_and_not_done(self):
+        self.t3.thread("new", "completed", "teleported")
+        self.assertEqual(self.statuses(), {"new": "unknown"})
+
+    def test_a_thread_without_a_run_is_unknown(self):
+        self.t3.thread("empty")
+        self.assertEqual(self.statuses(), {"empty": "unknown"})
+
+    def test_a_queued_message_that_the_person_removed_is_not_the_newest_run(self):
+        self.t3.thread("a", "completed", "never started")
+        self.t3.thread("b", "never started")
+        self.assertEqual(self.statuses(), {"a": "done", "b": "stopped"})
+
+    def test_each_open_request_needs_you_before_each_run_status(self):
+        for kind in ("user_input_request", "approval_request", "secret_request"):
+            for run in ("running", "completed", "failed", "interrupted"):
+                self.t3.thread(f"{kind} {run}", run)
+                self.t3.request(f"{kind} {run}", kind)
+        statuses = self.statuses()
+        self.assertEqual(len(statuses), 12)
+        self.assertEqual(set(statuses.values()), {"needs_you"})
+
+    def test_an_ended_request_does_not_need_you(self):
+        self.t3.thread("a", "completed")
+        for status in ("completed", "failed", "cancelled", "interrupted", "rolled_back"):
+            self.t3.request("a", status=status)
+        self.assertEqual(self.statuses(), {"a": "done"})
+
+    def test_a_request_in_a_subagent_of_a_subagent_goes_to_the_top_thread(self):
+        self.t3.thread("top", "running")
+        self.t3.subagent("child", "top", "running")
+        self.t3.subagent("grandchild", "child", "running")
+        self.t3.request("grandchild", "approval_request")
+        self.assertEqual(self.statuses(), {"top": "needs_you"})
+
+    def test_a_request_in_a_fork_stays_in_the_fork(self):
+        self.t3.thread("top", "completed")
+        self.t3.thread("fork", "running", parent="top", relation="fork")
+        self.t3.request("fork")
+        self.assertEqual(self.statuses(), {"top": "done", "fork": "needs_you"})
+
+    def test_a_completed_thread_is_in_review_while_a_subagent_is_open(self):
+        self.t3.thread("open", "completed")
+        self.t3.subagent("open child", "open", "running")
+        self.t3.thread("again", "completed")
+        self.t3.subagent("child that got a new message", "again", "completed", "running", status="completed")
+        self.t3.thread("ended", "completed")
+        self.t3.subagent("ended child", "ended", "completed", status="completed")
+        self.assertEqual(self.statuses(), {"open": "in_review", "again": "in_review", "ended": "done"})
+
+    def test_a_completed_thread_is_in_review_while_it_watches_a_pull_request(self):
+        self.t3.thread("watches", "completed", pullRequests=[{"source": "manual", "watch": {"since": at(1)}}])
+        self.t3.thread("link only", "completed", pullRequests=[{"source": "manual"}])
+        self.t3.thread("removed", "completed", pullRequests=[{"source": "stack-dismissed", "watch": {}}])
+        self.assertEqual(self.statuses(), {"watches": "in_review", "link only": "done", "removed": "done"})
+
+    def test_an_open_subagent_does_not_change_a_failed_or_working_thread(self):
+        for run in ("failed", "running"):
+            self.t3.thread(run, run)
+            self.t3.subagent(f"child of {run}", run, "running")
+        self.assertEqual(self.statuses(), {"failed": "failed", "running": "working"})
+
+
+class Listing(ReaderTest):
+    def test_only_top_level_threads_have_a_row(self):
+        self.t3.thread("top", "running")
+        self.t3.subagent("subagent", "top", "running")
+        self.t3.thread("side chat", "running", parent="top", lineage={"sideChat": True})
+        self.t3.thread("workflow step", "running", parent="top", lineage={"workflowStep": True})
+        self.t3.thread("delegated", "running", delegatedFrom={"environmentId": "env-2"})
+        self.t3.thread("moved", "running", handoff={"state": "departed"})
+        self.t3.thread("fork", "running", parent="top", relation="fork")
+        self.assertEqual(self.statuses(), {"top": "working", "fork": "working"})
+
+    def test_archived_deleted_and_settled_threads_are_hidden(self):
+        self.t3.thread("archived", "running", archived=at(1))
+        self.t3.thread("deleted", "running", deleted=at(1))
+        self.t3.thread("settled", "completed", settledOverride="settled")
+        self.t3.thread("active again", "completed", settledOverride="active")
+        self.assertEqual(self.statuses(), {"active again": "done"})
+
+    def test_a_snoozed_thread_is_hidden_until_its_time_comes(self):
+        self.t3.thread("sleeps", "completed", snoozedUntil=FAR_AHEAD, snoozedAt=at(9))
+        self.t3.thread("woke", "completed", snoozedUntil=LONG_AGO, snoozedAt=LONG_AGO)
+        self.assertEqual(self.statuses(), {"woke": "done"})
+
+    def test_new_attention_wakes_a_snoozed_thread_as_in_t3(self):
+        snooze = {"snoozedUntil": FAR_AHEAD, "snoozedAt": at(30)}
+        self.t3.thread("old question", "running", **snooze)
+        self.t3.request("old question", minute=20)
+        self.t3.thread("new question", "running", **snooze)
+        self.t3.request("new question", minute=40)
+        self.t3.thread("approval", "running", **snooze)
+        self.t3.request("approval", "approval_request", minute=20)
+        self.t3.thread("old failure", ("failed", 10, 20), **snooze)
+        self.t3.thread("new failure", ("failed", 10, 40), **snooze)
+        self.assertEqual(self.statuses(), {
+            "new question": "needs_you", "approval": "needs_you", "new failure": "failed"})
+
+    def test_an_ended_thread_leaves_after_the_person_opened_it(self):
+        for run in ("completed", "failed", "interrupted", "cancelled", "rolled_back"):
+            self.t3.thread(f"{run} seen", (run, 0, 10), lastVisitedAt=at(10))
+            self.t3.thread(f"{run} unseen", (run, 0, 10), lastVisitedAt=at(9))
+        self.t3.thread("never opened", "completed")
+        self.assertEqual(self.statuses(), {
+            "completed unseen": "done", "failed unseen": "failed", "interrupted unseen": "stopped",
+            "cancelled unseen": "stopped", "rolled_back unseen": "stopped", "never opened": "done"})
+
+    def test_an_open_thread_stays_after_the_person_opened_it(self):
+        seen = {"lastVisitedAt": FAR_AHEAD}
+        self.t3.thread("working", "running", **seen)
+        self.t3.thread("asks", "completed", **seen)
+        self.t3.request("asks")
+        self.t3.thread("reviews", "completed", **seen)
+        self.t3.subagent("child", "reviews", "running")
+        self.t3.thread("unknown", "teleported", **seen)
+        self.assertEqual(self.statuses(), {
+            "working": "working", "asks": "needs_you", "reviews": "in_review", "unknown": "unknown"})
+
+    def test_the_thread_with_the_newest_run_is_first(self):
+        self.t3.thread("old thread, new run", ("completed", 1, 2), ("running", 50, 0), minute=0)
+        self.t3.thread("middle", ("running", 30, 0), minute=30)
+        self.t3.thread("no run yet", minute=40)
+        self.assertEqual(list(self.statuses()), ["old thread, new run", "no run yet", "middle"])
+
+    def test_a_row_has_a_clean_title_and_its_project(self):
+        self.t3.project("shop", "Storefront")
+        self.t3.thread("a", "running", title="  Fix the\n checkout ", project="shop")
+        self.t3.thread("b", "completed", title=" ", project="gone")
+        rows = {row["id"]: (row["title"], row["project"]) for row in self.read()["threads"]}
+        self.assertEqual(rows, {"a": ("Fix the checkout", "Storefront"), "b": ("Untitled", None)})
+
+
+class Source(ReaderTest):
+    def test_the_data_directory_comes_from_the_setting_then_the_variable_then_the_default(self):
+        for name in ("setting", "variable"):
+            other = T3(os.path.join(self.home, name))
+            other.thread(name, "running")
+            other.con.close()
+        self.t3.thread("default", "running")
+        env = {"T3CODE_HOME": os.path.join(self.home, "variable")}
+        ids = [[row["id"] for row in self.read(**options)["threads"]]
+               for options in ({"data": "~/setting", "env": env}, {"env": env}, {"data": None})]
+        self.assertEqual(ids, [["setting"], ["variable"], ["default"]])
+
+    def test_no_database_is_not_found_and_not_an_empty_list(self):
+        for data, shown in (("~/nothing", "~/nothing"), (self.home + "/nothing", "~/nothing"), ("/nothing", "/nothing")):
+            self.assertEqual(self.read(data=data), {"state": "not_found", "data": shown})
+
+    def test_the_old_database_is_unsupported(self):
+        os.makedirs(os.path.join(self.home, "old", "userdata"))
+        with open(os.path.join(self.home, "old", "userdata", "state.sqlite"), "w"):
+            pass
+        self.assertEqual(self.read(data="~/old")["state"], "unsupported")
+
+    def test_each_schema_change_is_unsupported(self):
+        threads = "orchestration_v2_projection_threads"
+        changes = {
+            "column": f"alter table {threads} rename column title to name",
+            "table": "drop table orchestration_v2_projection_subagents",
+            "index": "drop index orchestration_v2_projection_turn_items_thread_type_idx",
+            "payload": f"update {threads} set payload_json = '{{\"parent\": null}}'",
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                t3 = T3(os.path.join(self.home, name))
+                t3.thread("a", "running")
+                t3.write("server-runtime.json", '{"serverVersion": "9.9.9"}')
+                self.assertEqual(self.read(data=t3.data)["state"], "ok")
+                t3.con.executescript(change)
+                t3.con.close()
+                document = self.read(data=t3.data)
+                self.assertEqual((document["state"], document["version"]), ("unsupported", "9.9.9"))
+                self.assertTrue(document["reason"])
+
+    def test_a_locked_database_is_an_error_and_not_an_unsupported_version(self):
+        self.t3.con.executescript("pragma journal_mode = delete; begin exclusive;")
+        result = self.run_reader()
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("locked", result.stderr)
+
+    def test_the_database_is_readable_after_t3_stopped_and_stays_the_same(self):
+        self.t3.thread("a", "running")
+        self.t3.con.close()  # SQLite removes the -wal and -shm files here.
+        self.assertFalse(os.path.exists(self.t3.database + "-wal"))
+        with open(self.t3.database, "rb") as file:
+            before = file.read()
+        self.assertEqual(self.statuses(), {"a": "working"})
+        with open(self.t3.database, "rb") as file:
+            self.assertEqual(file.read(), before)
+
+    def test_the_document_tells_how_to_open_a_thread_and_if_t3_runs(self):
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        for pid, is_running in ((os.getpid(), True), (ended.pid, False), (None, None)):
+            self.t3.write("server-runtime.json", json.dumps({"pid": pid, "origin": "http://127.0.0.1:3773"}))
+            document = self.read()
+            self.assertEqual((document["environment"], document["origin"], document["app"], document["running"]),
+                             ("env-1", "http://127.0.0.1:3773", False, is_running))
+        self.t3.write("desktop-last-started-version", "0.1.17")
+        self.assertTrue(self.read()["app"])
+
+
+if __name__ == "__main__":
+    unittest.main()
