@@ -55,8 +55,14 @@ class Hermes(unittest.TestCase):
         self.assertEqual(self.sessions(
             t1=["hermes", "--resume", "20260101_a1"], t2=["hermes", "--resume=20260101_b2", "--yolo"],
             t3=["python3", "-I", "-c", relaunch], t4=["hermes", "-r", "20260101_d4"],
-            t5=["hermes", "--yolo"], t6=["hermes", "--resume", "--yolo"]),
+            t5=["hermes", "--yolo"], t6=["hermes", "--resume", "--yolo"], t7=["hermes", "--resume"]),
             {"t1": ["20260101_a1"], "t2": ["20260101_b2"], "t3": ["20260101_c3"], "t4": ["20260101_d4"]})
+
+    def test_the_text_of_a_prompt_is_not_an_option(self):
+        relaunch = "import sys; sys.argv = ['/opt/hermes', '-z', 'use --resume later']; main()"
+        self.assertEqual(self.sessions(
+            t1=["hermes", "-z", "run ls -r docs"], t2=["hermes", "chat", "-q", "use --resume later"],
+            t3=["python3", "-I", "-c", relaunch], t4=["python3", "-c", "print('--resume later')"]), {})
 
     def test_the_file_of_the_terminal_comes_before_the_resume_option(self):
         pid, path = self.process_with_a_terminal()
@@ -93,7 +99,7 @@ class Hermes(unittest.TestCase):
         ended = subprocess.Popen(["true"])
         ended.wait()
         self.assertEqual(self.sessions(), {})
-        self.assertEqual(self.sessions(t1=(ended.pid, ["hermes"])), {})
+        self.assertEqual(self.sessions(t1=(ended.pid, ["hermes", "--resume", "a"])), {})
 
 
 if __name__ == "__main__":

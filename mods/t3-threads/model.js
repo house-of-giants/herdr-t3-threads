@@ -16,6 +16,8 @@ export const STATUS = {
   unknown: "Unknown",
 };
 
+export const needsYou = thread => thread.status === "needs_you";
+
 /** Read settings.json. A missing file gives the defaults. */
 export function settingsOf(text) {
   const settings = { machine: null, data: null, url: null };
@@ -24,11 +26,13 @@ export function settingsOf(text) {
   try { given = JSON.parse(text); } catch { return { settings, error: "The file is not valid JSON." }; }
   if (!given || typeof given !== "object" || Array.isArray(given)) return { settings, error: "The file must have one JSON object." };
   for (const [name, value] of Object.entries(given)) {
-    if (!(name in settings)) return { settings, error: `There is no setting "${name}". Use "machine", "data" or "url".` };
+    if (!Object.hasOwn(settings, name)) return { settings, error: `There is no setting "${name}". Use "machine", "data" or "url".` };
     if (value !== null && typeof value !== "string") return { settings, error: `"${name}" must be a text.` };
     settings[name] = value?.trim() || null;
   }
-  if (settings.url && !/^https?:\/\/[^/]/.test(settings.url)) return { settings, error: '"url" must start with http:// or https://.' };
+  if (settings.url && !/^https?:\/\/[^/?#\s]+(\/[^?#\s]*)?$/.test(settings.url)) {
+    return { settings, error: '"url" must be the address of T3 Code, for example https://t3.example.com, without "?" or "#".' };
+  }
   return { settings, error: null };
 }
 
@@ -44,6 +48,17 @@ export function programsOf(agent, terminals, machine) {
     found[terminal.address] = { pid: terminal.foreground.pid, argv: terminal.foreground.argv ?? [] };
   }
   return found;
+}
+
+/** Keep the sessions of the programs that still run, and forget the others. Then a program that takes
+ *  a terminal does not get the threads of the program before it, also when a lookup is old or failed.
+ *  `lookups` is { agent: { programs, sessions } }, with the input and the output of `agents/<agent>.py`. */
+export function sessionsNow(lookups, terminals, machine) {
+  return Object.fromEntries(Object.entries(lookups).map(([agent, { programs, sessions }]) => {
+    const now = programsOf(agent, terminals, machine);
+    const isSame = ([address]) => now[address] && JSON.stringify(now[address]) === JSON.stringify(programs[address]);
+    return [agent, Object.fromEntries(Object.entries(sessions).filter(isSame))];
+  }));
 }
 
 /** Give the terminal that a record names, or null when it is not certain.
@@ -73,25 +88,26 @@ function listedAgent(address, agents, terminals) {
   return null;
 }
 
+/** The key of the T3 group. The other groups have a terminal address as their key, for example `t3`. */
+export const OTHERS = "others";
+
 /** Put each thread in one group. The groups have the order of Herdr's agents, and the T3 group is last.
  *  Threads that need the person come first in their group. */
 export function groupsOf(threads, live) {
   const groups = new Map(live.agents.map(agent => [agent.address, { key: agent.address, agent, threads: [] }]));
-  const others = { key: "t3", agent: null, threads: [] };
+  const others = { key: OTHERS, agent: null, threads: [] };
   for (const thread of threads) {
     const address = terminalOf(thread.record, live);
     const agent = address && listedAgent(address, live.agents, live.terminals);
     (agent ? groups.get(agent.address) : others).threads.push(thread);
   }
-  const needsYou = thread => thread.status === "needs_you";
   return [...groups.values(), others].filter(group => group.threads.length).map(group => ({
     ...group, threads: [...group.threads.filter(needsYou), ...group.threads.filter(thread => !needsYou(thread))],
   }));
 }
 
 /** The rows that a group shows. A fold never hides a thread that needs the person. */
-export const shownThreads = (group, isFolded) =>
-  isFolded ? group.threads.filter(thread => thread.status === "needs_you") : group.threads;
+export const shownThreads = (group, isFolded) => isFolded ? group.threads.filter(needsYou) : group.threads;
 
 /** Give the name of an agent as Herdr's own list shows it: its space, then its tab or its title. */
 export function labelOf(agent, spaces) {
@@ -102,11 +118,12 @@ export function labelOf(agent, spaces) {
     && ![program.toLowerCase(), agent.program?.key].includes(title.toLowerCase());
   const tabName = /^\d+$/.test(agent.tab_name ?? "") || agent.tab_name === program ? null : agent.tab_name;
   const detail = agent.pane_name || (tab?.named && tabName) || (isTelling ? title : tabName) || program;
-  return { space: agent.space_name || program, detail: [detail, machineOf(agent.address)].filter(Boolean).join(" · ") };
+  return { space: agent.space_name || program, detail };
 }
 
-/** Give the address that opens a thread in T3 Code. */
+/** Give the address that opens a thread in T3 Code, or null when no T3 Code can open it now. */
 export function linkOf(thread, document, settings) {
+  if (!settings.url && !settings.machine && !document.app && document.running === false) return null;
   const path = `${encodeURIComponent(document.environment)}/${encodeURIComponent(thread.id)}`;
   // The address in the T3 state file is only good on the machine that has T3.
   const web = settings.url ?? (settings.machine || document.app ? null : document.origin);
@@ -121,38 +138,48 @@ export function ageOf(ms) {
   return hours < 24 ? `${hours} h ago` : hours < 48 ? "1 day ago" : `${Math.floor(hours / 24)} days ago`;
 }
 
+/** Read the answer of a Python program. A login script on another machine can print lines before it. */
+export function answerOf(stdout) {
+  try { return JSON.parse(stdout.trim().split("\n").pop()); } catch { throw { stderr: "The answer of python3 is not complete." }; }
+}
+
 const lastLine = text => (text ?? "").trim().split("\n").pop().slice(0, 200);
 
-/** Turn a failed start of the reader into a problem. `error` is what Herdr said. */
+/** Turn a failed read into a problem. `error` is what Herdr said when it could not start python3. */
 export function problemOf({ code, stderr, error }, machine) {
-  const reason = lastLine(error?.replace(/^`herdr\.exec`: /, "") ?? stderr);
+  const said = error?.replace(/^`herdr\.exec`: /, "") ?? stderr;
+  const reason = lastLine(said).replace(/^(?:(?:cannot reach \S+|\S+ is unreachable): )+/, ""); // The title says it.
   const noPython = code === 127 || /no developer tools|xcode-select/i.test(stderr ?? "")
     || (error && /python3/.test(error) && /not found|no such file|not installed/i.test(error));
   if (noPython) return { kind: "python", title: "Python 3 not found", text: `This panel needs python3 on ${machine ?? "this computer"}.`, reason: "" };
-  if (error && machine) return { kind: "machine", title: `Cannot reach ${machine}`, text: "Check the machine in Herdr, and the machine name in settings.json.", reason };
+  if (error && machine) return { kind: "machine", title: `Cannot reach ${machine}`, text: "Check the machine in Herdr, and its name in mods/t3-threads/settings.json.", reason };
   return { kind: "read", title: "Cannot read T3 Code", text: "The panel tries again every 5 seconds.", reason };
 }
 
 /** Give the text that takes the place of the list, or null when the list shows. */
 export function messageOf({ document, problem, settingsError, machine, rows }) {
-  if (settingsError) return { title: "settings.json has an error", text: settingsError };
+  if (settingsError) return { title: "Settings have an error", text: settingsError, reason: "mods/t3-threads/settings.json" };
   if (!document) return problem ?? { title: "Reading T3 Code…", text: "" };
+  if (problem && document.state !== "ok") return problem;
   if (document.state === "not_found") return {
     title: "T3 Code not found",
-    text: `There is no T3 Code data in ${document.data} on ${machine ?? "this computer"}. If your T3 Code is in another place, set it in mods/t3-threads/settings.json.`,
+    text: `There is no T3 Code data in ${document.data} on ${machine ?? "this computer"}. If T3 Code keeps it in another place, set "data" in mods/t3-threads/settings.json.`,
   };
   if (document.state === "unsupported") return {
     title: "T3 Code version not supported",
     text: `This panel cannot read the data of ${document.version ? `T3 Code ${document.version}` : "this T3 Code version"}. Look for an update of the mod.`,
     reason: document.reason,
   };
-  if (rows === 0) return problem ?? { title: "No active threads", text: "Threads that you start in T3 Code show here." };
+  if (rows === 0) return problem ?? {
+    title: "No active threads",
+    text: document.running === false ? "T3 Code is not running. Start it to see new threads." : "Threads that you start in T3 Code show here.",
+  };
   return null;
 }
 
 /** Give the line above a list that can be old, or null. One failed read is not a reason for a line. */
 export function warningOf({ document, problem, age }) {
   if (problem) return age < 12000 ? null : `${problem.title}. This list is from ${ageOf(age)}.`;
-  if (document?.state === "ok" && document.running === false) return "T3 Code is not running. A status can be old.";
+  if (document?.state === "ok" && document.running === false) return "T3 Code is not running. Statuses can be out of date.";
   return null;
 }

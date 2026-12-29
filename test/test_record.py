@@ -51,11 +51,21 @@ class Record(ReaderTest):
     def test_a_wrong_command_writes_nothing_and_says_why(self):
         for arguments, env in ((["a"], {}), ([""], {"HC_TERMINAL_ID": "t7"}), (["not an id"], {"HC_TERMINAL_ID": "t7"}),
                                (["a", "--session", "s"], {}), (["a", "--agent", "hermes"], {}),
+                               (["a", "--terminal", ""], {"HC_TERMINAL_ID": "t7"}),
+                               (["a", "--agent", "", "--session", ""], {"HC_TERMINAL_ID": "t7"}),
                                (["a", "--terminal", "t1", "--agent", "hermes", "--session", "s"], {})):
             result = self.record(*arguments, **env)
             self.assertEqual(result.returncode, 2, arguments)
             self.assertIn("error:", result.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.home, ".local")))
+
+    def test_a_reader_that_has_the_old_record_open_reads_all_of_it(self):
+        self.record("a", "--terminal", "t1")
+        with open(os.path.join(self.home, ".local/state/herdr-t3-threads/a.json")) as old:
+            self.record("a", "--agent", "hermes", "--session", "s1")
+            self.assertEqual(json.load(old), {"terminal": "t1"})
+        self.t3.thread("a", "running")
+        self.assertEqual(self.recorded("a")["session"], "s1")
 
     def test_commands_at_the_same_time_keep_each_record_complete(self):
         for number in range(12):

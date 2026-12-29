@@ -55,7 +55,7 @@ Create `~/.config/herdr-app/mods/t3-threads/settings.json`. The panel reads it a
 
 - `machine` is the name of the machine that has T3 Code, from `hc machine ls`. Without it, the mod reads this computer.
 - `data` is the T3 Code data directory on that machine. The default is `T3CODE_HOME`, or `~/.t3`.
-- `url` is the address of T3 Code in your browser. Without it, a click opens the T3 Code desktop app. If T3 Code runs on this computer without the desktop app, a click opens its local address.
+- `url` is the base address of T3 Code in your browser, without a query or a `#`. Without it, a click opens the T3 Code desktop app. If T3 Code runs on this computer without the desktop app, a click opens its local address.
 
 ## Put a thread under its agent
 
@@ -73,7 +73,7 @@ python3 ~/.config/herdr-app/mods/t3-threads/record.py "$id"
 1. `HERMES_SESSION_ID`, the session of a [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 2. `HC_TERMINAL_ID`, the Herdr terminal. Herdr sets it for each program in its terminals.
 
-A record with a session follows the agent when you resume it in another tab. A record with a terminal is good while that terminal exists. If the agent is closed, or if one session is open in two tabs, its threads go to the T3 group.
+A record with a session follows the agent when you resume it in another tab. A record with a terminal is good while that terminal exists. If the agent is closed, or if one session is open in two tabs, its threads go to the T3 group. The same happens to a terminal record when the terminal closes.
 
 You can also name the source yourself:
 
@@ -99,9 +99,9 @@ Sessions work for Hermes Agent only. Other agents can use the terminal. To add s
 
 While the window is visible, the mod runs `reader.py` every 5 seconds. If a Hermes terminal is open, it also runs `agents/hermes.py`. With `machine` set, Herdr runs both on that machine. The source goes there as an argument of `python3 -c`, so the mod copies no file to another machine.
 
-They read these files, and they change none of them:
+They read these files and write to none of them:
 
-- `userdata/statev2.sqlite` in the T3 Code data directory, in read-only mode. The mod reads thread titles, project names, statuses and times. It does not read messages or login data.
+- `userdata/statev2.sqlite` in the T3 Code data directory, in read-only mode. The mod reads thread titles, project names, statuses and times. It does not read messages or login data. While T3 Code is stopped, SQLite can create its two helper files, `-shm` and `-wal`, beside the database. T3 Code makes the same files when it runs.
 - `environment-id`, `server-runtime.json` and `desktop-last-started-version` in the same directory. A link needs the first two, and the third one tells if you use the desktop app.
 - The records in `~/.local/state/herdr-t3-threads`.
 - For Hermes only, `~/.hermes/terminal-sessions` and the links between sessions in `~/.hermes/state.db`. Hermes starts a new session id when it compresses a long conversation, and these links connect the two.
@@ -113,7 +113,7 @@ A click on a thread opens your browser, or runs `open` or `xdg-open` for the des
 - Tested with Herdr 0.1.21, herdr-core 0.1.23 and T3 Code 0.1.15 and 0.1.17, on Linux. It should work on macOS, but nobody has tested it there. It does not work on Windows.
 - T3 Code's database is not a public interface. The mod checks the tables on each read. If an update changes them, the panel says that the version is not supported.
 - One panel shows one T3 Code.
-- If T3 Code stops, the panel says so, because a status can then be old.
+- If T3 Code stops, the panel keeps the last list and says that T3 Code is not running.
 
 ## Uninstall
 

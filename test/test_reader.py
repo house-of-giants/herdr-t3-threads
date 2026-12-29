@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -92,7 +93,7 @@ class Status(ReaderTest):
 
     def test_a_completed_thread_is_in_review_while_a_subagent_is_open(self):
         self.t3.thread("open", "completed")
-        self.t3.subagent("open child", "open", "running")
+        self.t3.subagent("child that has no run yet", "open", status="queued")
         self.t3.thread("again", "completed")
         self.t3.subagent("child that got a new message", "again", "completed", "running", status="completed")
         self.t3.thread("ended", "completed")
@@ -210,6 +211,7 @@ class Source(ReaderTest):
             "column": f"alter table {threads} rename column title to name",
             "table": "drop table orchestration_v2_projection_subagents",
             "index": "drop index orchestration_v2_projection_turn_items_thread_type_idx",
+            "index of the runs": "drop index orchestration_v2_projection_runs_thread_ordinal_idx",
             "payload": f"update {threads} set payload_json = '{{\"parent\": null}}'",
         }
         for name, change in changes.items():
@@ -239,6 +241,26 @@ class Source(ReaderTest):
         self.assertEqual(self.statuses(), {"a": "working"})
         with open(self.t3.database, "rb") as file:
             self.assertEqual(file.read(), before)
+
+    def test_a_read_after_a_crash_of_t3_leaves_the_database_and_its_log_as_they_are(self):
+        self.t3.thread("a", "running")
+        crashed = os.path.join(self.home, "crashed", "userdata")
+        shutil.copytree(self.t3.state, crashed)  # The log still has rows that are not in the database file.
+        names = ("statev2.sqlite", "statev2.sqlite-wal")
+        def content():
+            files = {}
+            for name in names:
+                with open(os.path.join(crashed, name), "rb") as file:
+                    files[name] = file.read()
+            return files
+        before = content()
+        self.assertGreater(len(before["statev2.sqlite-wal"]), 0)
+        self.assertEqual([row["id"] for row in self.read(data="~/crashed")["threads"]], ["a"])
+        self.assertEqual(content(), before)
+
+    def test_t3_does_not_run_when_it_removed_its_state_file(self):
+        """T3 removes server-runtime.json when it stops in the usual way."""
+        self.assertIs(self.read()["running"], False)
 
     def test_the_document_tells_how_to_open_a_thread_and_if_t3_runs(self):
         ended = subprocess.Popen(["true"])

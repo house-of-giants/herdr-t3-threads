@@ -1,21 +1,23 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, checking, exec, notify, props, readTextFile, run, spaces, terminals, theme, window } from "herdr";
-import { AGENTS, STATUS, groupsOf, labelOf, linkOf, messageOf, problemOf, programsOf, settingsOf, shownThreads, warningOf } from "./model.js";
+import { AGENTS, OTHERS, STATUS, answerOf, groupsOf, labelOf, linkOf, messageOf, needsYou, problemOf, programsOf, sessionsNow, settingsOf, shownThreads, warningOf } from "./model.js";
 
 const MOD = "mods/t3-threads";
 const POLL = 5000;
 const POLL_WITHOUT_PYTHON = 60000;
-const NARROW = 210; // Below this width, a row has no status word.
+const NARROW = 210; // Below this width, a row has no status word and names are shorter.
 
 const file = name => readTextFile(`${appHome()}/${MOD}/${name}`);
 
 /** Run one of the Python programs of this mod on the machine that has T3 Code. `-c` sends the
  *  source, so there is no copy of the program on that machine. `-I` keeps its folders out of it. */
 async function python(name, input, machine) {
-  const result = await exec("python3", ["-I", "-c", await file(name), JSON.stringify(input)], { on: machine, timeout: 20000 });
+  const source = await file(name);
+  const result = await exec("python3", ["-I", "-c", source, JSON.stringify(input)], { on: machine, timeout: 20000 })
+    .catch(error => { throw { error: String(error?.message ?? error) }; });
   if (result.code !== 0) throw result;
-  return JSON.parse(result.stdout);
+  return answerOf(result.stdout);
 }
 
 function folds() {
@@ -29,7 +31,7 @@ export default class T3Threads extends View {
     this.document = null; // The last complete answer of reader.py.
     this.readAt = 0;
     this.problem = null; // Why the last read failed.
-    this.sessions = {};
+    this.lookups = {}; // The last answer of each `agents/<agent>.py`, with its input.
     this.width = 280;
     this.reads = false;
     if (checking()) return;
@@ -54,34 +56,34 @@ export default class T3Threads extends View {
   }
 
   state() {
-    return JSON.stringify([this.document, this.problem, this.sessions, this.settingsError]);
+    return JSON.stringify([this.document, this.problem, this.lookups, this.settings, this.settingsError]);
   }
 
   async readAll() {
-    const { settings, error } = settingsOf(await file("settings.json"));
+    const { settings, error } = await file("settings.json").then(settingsOf, () => ({ error: "Herdr cannot read the file." }));
     this.settingsError = error;
     if (error) return;
+    // A list from the T3 Code of the old settings is not an old list. It is a wrong list.
+    if (JSON.stringify(settings) !== JSON.stringify(this.settings)) this.document = null;
     this.settings = settings;
-    const [document] = await Promise.all([
-      python("reader.py", { data: settings.data }, settings.machine).then(
-        document => ({ document }), error => ({ problem: problemOf(error?.code === undefined ? { error: String(error?.message ?? error) } : error, settings.machine) })),
+    const [document, problem] = await Promise.all([
+      python("reader.py", { data: settings.data }, settings.machine)
+        .then(document => [document, null], error => [null, problemOf(error, settings.machine)]),
       ...AGENTS.map(agent => this.readSessions(agent)),
-    ]);
-    this.problem = document.problem ?? null;
-    if (document.document) {
-      this.document = document.document;
+    ]).then(answers => answers[0]);
+    this.problem = problem;
+    if (document) {
+      this.document = document;
       this.readAt = Date.now();
     }
   }
 
   async readSessions(agent) {
     const programs = programsOf(agent, terminals(), this.settings.machine);
-    if (!Object.keys(programs).length) {
-      this.sessions[agent] = {};
-      return;
-    }
-    // After a failure the last sessions stay. Thus a thread does not move between groups.
-    try { this.sessions[agent] = await python(`agents/${agent}.py`, programs, this.settings.machine); } catch {}
+    try {
+      const sessions = Object.keys(programs).length ? await python(`agents/${agent}.py`, programs, this.settings.machine) : {};
+      this.lookups[agent] = { programs, sessions };
+    } catch {} // The last answer stays. Thus a thread does not move between groups after one failure.
   }
 
   warning() {
@@ -92,13 +94,17 @@ export default class T3Threads extends View {
     const folded = folds();
     if (!folded.delete(key)) folded.add(key);
     // A terminal address does not come back. Thus forget the folds of terminals that ended.
-    const live = new Set(["t3", ...terminals().map(terminal => terminal.address)]);
+    const live = new Set([OTHERS, ...terminals().map(terminal => terminal.address)]);
     localStorage.setItem("folded", JSON.stringify([...folded].filter(each => live.has(each))));
     cx.notify();
   }
 
   open(thread, cx) {
     const link = linkOf(thread, this.document, this.settings);
+    if (!link) {
+      notify({ title: "T3 Code is not running", body: "Start T3 Code, then click the thread again.", level: "error" });
+      return;
+    }
     if (link.startsWith("http")) {
       cx.open_url(link);
       return;
@@ -119,31 +125,32 @@ export default class T3Threads extends View {
     if (status === "working") return slot.child(svg(`${MOD}/spinner.svg`).size(12).text_color(t.working).spin(900));
     if (status === "failed") return icon("cross", 10, t.ansi1);
     if (status === "stopped") return icon("stop", 8, t.dim);
-    if (status === "in_review") return slot.child(div().size(8).rounded_full().border(1.5).border_color(t.working));
+    if (status === "in_review") return icon("half", 10, t.working);
     if (status === "unknown") return slot.text_size(11).text_color(t.unknown).child("?");
     return slot.child(div().size(7).rounded_full().bg(status === "done" ? t.done : t.blocked));
   }
 
   row(t, thread) {
-    const needsYou = thread.status === "needs_you";
+    const isUrgent = needsYou(thread);
     const label = STATUS[thread.status];
     const about = [thread.title, thread.project, label].filter(Boolean).join(" · ");
-    return h_flex().id(`thread-${thread.id}`).h(26).pl(22).pr(8).gap(7).rounded(7).flex_none().items_center()
+    return h_flex().id(`thread-${thread.id}`).h(26).pl(27).pr(8).gap(6).rounded(7).flex_none().items_center()
       .role("button").accessibility_label(`${about}. Open in T3 Code`)
       .hover(s => s.bg(t.hover)).cursor_pointer().tooltip(about)
       .on_click((_event, cx) => this.open(thread, cx))
       .child(this.mark(t, thread.status))
-      .child(div().flex_1().min_w(0).truncate().text_color(needsYou ? t.foreground : t.muted).child(thread.title))
-      .when(needsYou, el => el.child(h_flex().h(18).px(6).flex_none().items_center().rounded(5).bg(t.blocked + "26")
+      .child(div().flex_1().min_w(0).truncate().text_color(isUrgent ? t.foreground : t.muted)
+        .when(isUrgent, el => el.font_medium()).child(thread.title))
+      .when(isUrgent, el => el.child(h_flex().h(18).px(6).flex_none().items_center().rounded(5).bg(t.blocked.slice(0, 7) + "26")
         .text_color(t.blocked).text_size(10.5).font_semibold().child(this.width < NARROW ? "!" : label)))
-      .when(!needsYou && this.width >= NARROW, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(label)));
+      .when(!isUrgent && this.width >= NARROW, el => el.child(div().flex_none().ml(4).text_size(11).text_color(t.dim).child(label)));
   }
 
   group(t, group, isFolded) {
     const { agent, key, threads } = group;
     const { space, detail } = agent ? labelOf(agent, spaces()) : { space: "T3", detail: "" };
     const name = [space, detail].filter(Boolean).join(" · ");
-    const chevron = div().id(`fold-${key}`).p(2).ml(-2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
+    const chevron = div().id(`fold-${key}`).p(4).ml(-6).rounded(5).flex_none().text_color(t.dim).cursor_pointer()
       .role("button").accessibility_label(`${isFolded ? "Show" : "Hide"} the threads of ${name}`)
       .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(isFolded ? "Show threads" : "Hide threads")
       .on_click((_event, cx) => { cx.stop_propagation(); this.toggle(key, cx); })
@@ -158,8 +165,8 @@ export default class T3Threads extends View {
         .when(Boolean(icon), el => el.child(agent.program.tint
           ? svg(icon).size(14).flex_none().text_color(t.foreground) : image(icon).size(14).flex_none()))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-          .child(div().min_w(0).max_w(detail ? 112 : 200).truncate().child(space))
-          .when(Boolean(detail) && this.width >= NARROW, el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
+          .child(div().min_w(0).max_w(!detail ? 200 : this.width < NARROW ? 48 : 112).truncate().child(space))
+          .when(Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(String(threads.length))))
       .children(shownThreads(group, isFolded).map(thread => this.row(t, thread)));
   }
@@ -171,13 +178,23 @@ export default class T3Threads extends View {
       .when(Boolean(reason), el => el.child(div().text_size(11).text_color(t.dim).whitespace_normal().child(reason)));
   }
 
+  heading(t, threads) {
+    const urgent = threads.filter(needsYou).length;
+    const { machine } = this.settings;
+    return h_flex().h(34).mt(props()?.overlay ? 0 : 11).px(16).gap(7).flex_none().items_center().text_size(11.5).text_color(t.muted)
+      .child(div().flex_none().child("T3 threads"))
+      .when(threads.length > 0, el => el.child(div().flex_none().text_color(t.dim).child(String(threads.length))))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(machine ? `on ${machine}` : ""))
+      .when(urgent > 0, el => el.child(div().flex_none().text_color(t.blocked).child(`${urgent} ${urgent === 1 ? "needs" : "need"} you`)));
+  }
+
   render() {
     const t = theme();
     const threads = this.document?.state === "ok" ? this.document.threads : [];
     const message = messageOf({ document: this.document, problem: this.problem, settingsError: this.settingsError, machine: this.settings.machine, rows: threads.length });
     const warning = message ? null : this.warning();
     const folded = folds();
-    const groups = message ? [] : groupsOf(threads, { agents: agents(), terminals: terminals(), sessions: this.sessions, machine: this.settings.machine });
+    const groups = message ? [] : groupsOf(threads, { agents: agents(), terminals: terminals(), sessions: sessionsNow(this.lookups, terminals(), this.settings.machine), machine: this.settings.machine });
     return v_flex().id("t3-threads").size_full().text_size(13).text_color(t.foreground)
       .when(!props()?.overlay, el => el.bg(t.chrome)) // Herdr draws the background of an overlay.
       .on_size_change((size, cx) => {
@@ -185,13 +202,13 @@ export default class T3Threads extends View {
         this.width = size.width;
         cx.notify();
       })
-      .child(h_flex().h(34).mt(props()?.overlay ? 0 : 11).px(16).gap(7).flex_none().items_center().text_size(11.5).text_color(t.muted)
-        .child("T3 threads").when(!message, el => el.child(div().text_color(t.dim).child(String(threads.length)))))
-      .when(Boolean(warning), el => el.child(div().mx(8).mb(4).px(8).py(5).rounded(7).flex_none().bg(t.raised)
-        .text_size(11.5).text_color(t.muted).whitespace_normal().child(warning ?? "")))
+      .child(this.heading(t, message ? [] : threads))
+      .when(Boolean(warning), el => el.child(h_flex().mx(8).mb(4).px(8).py(5).gap(7).rounded(7).flex_none().items_start().bg(t.raised)
+        .child(div().size(6).mt(6).rounded_full().flex_none().bg(t.working))
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).whitespace_normal().child(warning ?? ""))))
       .child(message ? this.message(t, message)
         : v_flex().id("list").flex_1().min_h(0).px(8).pb(8).gap(6).overflow_y_scrollbar()
-          .when(Boolean(this.problem && warning), el => el.opacity(0.55))
+          .when(Boolean(this.problem && warning), el => el.opacity(0.7))
           .children(groups.map(group => this.group(t, group, folded.has(group.key)))));
   }
 }

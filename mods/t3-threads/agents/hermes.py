@@ -9,17 +9,14 @@ from the output when its session is not known.
 Hermes starts a new session id when it compresses a long conversation, and a subagent has
 its own id. All these ids belong to one agent. ~/.hermes/state.db has the links between them.
 """
+import ast
 import json
 import os
-import re
 import sqlite3
 import subprocess
 import sys
 import time
 import urllib.parse
-
-# Hermes can start itself again through `python3 -c`. Then the option is in a Python list in one argument.
-RESUME = re.compile(r"""(?:^|['"\s])(?:--resume|-r)['"]?(?:=|,\s*|\s+)['"]?(\w[\w.:-]*)""")
 
 # A branch or a reset has a parent session, but it is a different conversation.
 SAME_AGENT = """source is not 'tool' and case when json_valid(model_config) then
@@ -65,9 +62,26 @@ def breadcrumb(home, tty, started):
         return None
 
 
+def relaunched(argv):
+    """Give the arguments of Hermes when it started itself again through `python3 -c "…; sys.argv = […]; …"`."""
+    try:
+        for step in ast.parse(argv[argv.index("-c") + 1]).body:
+            if isinstance(step, ast.Assign) and ast.unparse(step.targets[0]) == "sys.argv":
+                return [str(argument) for argument in ast.literal_eval(step.value)]
+    except (ValueError, IndexError, SyntaxError, TypeError):
+        pass
+    return argv
+
+
 def resumed(argv):
-    match = RESUME.search("\n".join(argv))
-    return match and match.group(1)
+    """Give the session in the resume option, or None. The text of a prompt is one argument, so it does not match."""
+    argv = relaunched(argv)
+    for option, value in zip(argv, argv[1:] + [""]):
+        if option in ("--resume", "-r"):
+            return None if value.startswith("-") else value or None
+        if option.startswith("--resume="):
+            return option.partition("=")[2] or None
+    return None
 
 
 def family(home, session):
@@ -92,8 +106,10 @@ def main():
     sessions = {}
     for address, terminal in terminals.items():
         process = running.get(terminal["pid"])
+        if not process:
+            continue
         # The option keeps its first value after /new. Thus the breadcrumb comes first.
-        session = process and breadcrumb(home, *process) or resumed(terminal["argv"])
+        session = breadcrumb(home, *process) or resumed(terminal["argv"])
         if session:
             sessions[address] = family(home, session)
     print(json.dumps(sessions))

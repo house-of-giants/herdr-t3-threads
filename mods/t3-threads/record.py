@@ -59,6 +59,8 @@ def main():
     thread_id = options.thread.strip()
     if not thread_id or len(thread_id.split()) > 1:
         parser.error("THREAD_ID must be one id")
+    if "" in (options.terminal, options.agent, options.session):
+        parser.error("an option has no value")
     if bool(options.agent) != bool(options.session) or options.terminal and options.session:
         parser.error("use --terminal, or --agent and --session together")
     record = source(options, os.environ)

@@ -58,7 +58,7 @@ LIVE = f"{THREADS} t indexed by {THREADS}_active_shell_idx"
 IS_LIVE = "t.deleted_at is null and t.archived_at is null"
 
 # T3 keeps a row for a queued message that the user removed before it started. That row is not a run.
-NEWEST_RUN = f"""select rowid from {RUNS} where thread_id = t.thread_id
+NEWEST_RUN = f"""select rowid from {RUNS} indexed by {RUNS}_thread_ordinal_idx where thread_id = t.thread_id
   order by status = 'cancelled' and json_extract(payload_json, '$.startedAt') is null, ordinal desc limit 1"""
 
 # T3 removes `watch` from a pull request when the watch ends.
@@ -198,17 +198,21 @@ def record_of(folder, thread_id):
 
 
 def load(path):
-    """Read a small T3 state file. Give an empty object when the file is missing or damaged."""
+    """Read a small T3 state file. Give None when it is missing, and an empty object when it is damaged."""
     try:
         with open(path, encoding="utf-8") as file:
             value = json.load(file)
             return value if isinstance(value, dict) else {}
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError):
         return {}
 
 
 def is_running(server):
-    """Tell if the T3 server runs. Give None when T3 did not write a process number."""
+    """Tell if the T3 server runs. Give None when its state file has no process number."""
+    if server is None:
+        return False  # T3 removes the file when it stops.
     pid = server.get("pid")
     if not isinstance(pid, int) or pid <= 0:
         return None
@@ -225,6 +229,7 @@ def document(data, records, now):
     state = os.path.join(data, "userdata")
     database = os.path.join(state, "statev2.sqlite")
     server = load(os.path.join(state, "server-runtime.json"))
+    known = server or {}
     if not os.path.exists(database):
         if os.path.exists(os.path.join(state, "state.sqlite")):
             return {"state": "unsupported", "reason": "This T3 Code version has only the old database, state.sqlite."}
@@ -237,7 +242,7 @@ def document(data, records, now):
         if any(row[9] != "object" for row in rows):
             raise Unsupported("a thread has no lineage")
     except (Unsupported, FileNotFoundError) as error:
-        return {"state": "unsupported", "reason": str(error), "version": server.get("serverVersion")}
+        return {"state": "unsupported", "reason": str(error), "version": known.get("serverVersion")}
     threads = []
     for thread_id, title, project, run_status, ended, visited, until, since, watches, _ in rows:
         asked = requests.get(thread_id, [])
@@ -248,7 +253,7 @@ def document(data, records, now):
             continue
         threads.append({"id": thread_id, "title": " ".join(title.split()) or "Untitled", "project": project,
                         "status": status, "record": record_of(records, thread_id)})
-    return {"state": "ok", "environment": environment, "origin": server.get("origin"),
+    return {"state": "ok", "environment": environment, "origin": known.get("origin"),
             "app": os.path.exists(os.path.join(state, "desktop-last-started-version")),
             "running": is_running(server), "threads": threads}
 
