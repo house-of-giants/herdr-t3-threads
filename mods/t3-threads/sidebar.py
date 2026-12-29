@@ -583,7 +583,9 @@ def earlier_in(terminals, folder):
     """Give the terminal of a first version for this herdr-core, or None. The name of its folder can be different."""
     for path in glob.glob(os.path.join(glob.escape(os.path.dirname(folder)), "sidebar-*", "lock")):
         terminal = terminals.get(owner_of(path))
-        if terminal and any(word.endswith("sidebar.py") for word in described(terminal)["argv"]):
+        words = described(terminal)["argv"] if terminal else []
+        # This version runs `sidebar.py tab` in a terminal. The first version had no such word.
+        if any(word.endswith("sidebar.py") and after != "tab" for word, after in zip(words, [*words[1:], ""])):
             return terminal["address"]
     return None
 
@@ -626,15 +628,22 @@ class Reads:
     def __init__(self, data):
         self.data, self.worker = data, None
 
-    def read(self, terminals, until):
+    def wait(self, until, look):
+        """Wait for the end of the read. A normal read is much faster than one second. During a slow one, call `look` each second."""
+        while self.worker.is_alive() and time.monotonic() < until:
+            self.worker.join(max(0, min(1, until - time.monotonic())))
+            if self.worker.is_alive():
+                look()
+
+    def read(self, terminals, until, look):
         """Give the document of threads.py, or an error if it is not there at the time `until`."""
         if self.worker:
-            self.worker.join(max(0, until - time.monotonic()))  # The last read did not end in time.
+            self.wait(until, look)  # The last read did not end in time.
         if not self.worker or not self.worker.is_alive():
             result = []
             self.worker = threading.Thread(target=self.work, args=(terminals, result), daemon=True)
             self.worker.start()
-            self.worker.join(max(0, until - time.monotonic()))
+            self.wait(until, look)
             if result:
                 self.worker, (document, error) = None, result[0]
                 if error:
@@ -674,6 +683,11 @@ def run(core, sidebar, status, options, folder, lock):
             return False
         return True
 
+    def look():
+        """During a slow read, end each row whose agent has another program in its terminal now."""
+        for thread_id in sidebar.uncertain(core.terminals()):
+            sidebar.end(thread_id)
+
     while True:
         lock.check()
         tab = owner_of(os.path.join(folder, "tab"))
@@ -684,9 +698,7 @@ def run(core, sidebar, status, options, folder, lock):
         try:
             terminals = core.terminals()
             sidebar.notice_ends(terminals)
-            # A normal read is much faster than one second. Without it, a row must not stay below another agent.
-            until = min(core.until, time.monotonic() + 1) if sidebar.uncertain(terminals) else core.until
-            document = reads.read([described(each) for each in terminals.values()], until)
+            document = reads.read([described(each) for each in terminals.values()], core.until, look)
             active, problem, good = document.get("threads", []), problem_of(document), time.monotonic()
             if problem:
                 sidebar.clear()

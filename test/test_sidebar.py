@@ -836,6 +836,21 @@ class Background(BackgroundTest):
             self.assertEqual(self.rows(), {})
         self.until(["a"], lambda: list(self.rows()))
 
+    def test_an_earlier_version_for_another_herdr_does_not_name_a_terminal_here(self):
+        """Two Herdr sessions can have the same address: there for a first version, and here for an agent or for the optional tab."""
+        tab = self.core.run(["sh", "-c", "sleep 60", "sidebar.py", "tab"], labels={"herdr.tab": "x"}).facts["address"]
+        folder = os.path.join(os.path.dirname(self.folder), "sidebar-custom")
+        os.makedirs(folder)
+        for address in (self.agent, tab):
+            with self.subTest(address), open(os.path.join(folder, "lock"), "w", encoding="utf-8") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                lock.write(address)
+                lock.flush()
+                self.start_program(code=self.times(ENDING=0.1))
+                self.until(["a"], lambda: list(self.rows()))
+                self.program.kill()
+                self.until({}, self.rows)
+
     def test_an_error_that_ends_the_program_is_in_the_status(self):
         self.start_program(code=PROGRAM.replace("sys.exit(", "sidebar.preview = None; sys.exit("))
         self.assertEqual(self.program.wait(5), 1)
@@ -983,11 +998,18 @@ class Limits(BackgroundTest):
         mark = os.path.join(self.home, "slow")
         slow = ("import os, time; read = sidebar.threads.read; "
                 f"sidebar.threads.read = lambda *given: (os.path.exists({mark!r}) and time.sleep(6)) or read(*given); ")
-        self.start_program(code=self.times(slow, OLD=30))
-        self.started("a")
-        open(mark, "w").close()
-        self.core.live[self.agent].output += b"\x1b]7501;state=idle:app=codex\x1b\\"
-        self.until({}, self.rows, seconds=2.5)
+        for name, delay in (("before the read", 0), ("during the read", 1.5)):
+            with self.subTest(name):
+                self.start_program(code=self.times(slow, OLD=30))
+                self.started("a")
+                open(mark, "w").close()
+                time.sleep(delay)
+                self.assertEqual(list(self.rows()), ["a"])
+                self.core.live[self.agent].output += b"\x1b]7501;state=idle:app=codex\x1b\\"
+                self.until({}, self.rows, seconds=2.5)
+                self.program.kill()
+                os.unlink(mark)
+                self.core.live[self.agent].output += b"\x1b]7501;state=idle:app=claude\x1b\\"
 
     def test_new_rows_without_an_answer_do_not_keep_an_old_row(self):
         self.start_program(code=self.times(POLL=0.2, OLD=30, ANSWER=0.4))
