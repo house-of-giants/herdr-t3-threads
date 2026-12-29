@@ -72,6 +72,33 @@ To hide one row, open it and press Ctrl+C. It stays away until its thread change
 
 If T3 Code stops, or if an update changes its data, all rows go away. `status` and the title of the tab say why. They also say when Herdr cannot show a thread.
 
+### The icon of a row
+
+Herdr takes the icon of a row from its table of programs. The rows report the app `t3`, which is not in that table, so Herdr shows its general icon for agents. You can set another icon, on the computer that shows Herdr:
+
+1. Put an image file of your choice, SVG or PNG, in `~/.config/herdr-app/my-icons/`.
+2. Add an entry `t3` to `programs` in `~/.config/herdr-app/programs.json`:
+
+```json
+{
+  "programs": {
+    "t3": {
+      "name": "T3 Code",
+      "icon": "my-icons/threads.svg",
+      "tint": true,
+      "tile": "#334155",
+      "color": "#ffffff"
+    }
+  }
+}
+```
+
+If you have a `programs.json` already, do not replace it. Add only the `t3` entry to its `programs`, and keep all the rest.
+
+`icon` is a path in `~/.config/herdr-app`. With `"tint": true`, Herdr uses only the shape of the image and gives it one color. Use `false` for an image that has its own colors. `tile` and `color` are for layouts that draw the icon on a colored tile. Herdr reads the file when you save it. Rows that are already there can keep the old icon until one of them changes its status, or until you start the Herdr app again.
+
+This project does not ship the T3 logo, because it belongs to T3 Tools, Inc., and the license of T3 Code's source code does not cover it. See the [trademark policy of T3 Code](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md). You choose the image file.
+
 ## Options
 
 `setup` has two options. A second `setup` replaces the first one, so give all the options that you want to keep.
