@@ -83,27 +83,27 @@ class Core:
 
     def __init__(self, path):
         self.path = path
-        self.connection = self.stream = None
+        self.connection = None
         self.until = float("inf")  # The time when each call must have its answer, because the rows are too old then.
 
     def call(self, method, **params):
         """Make one call. An error of the connection is an OSError, and the next call connects again."""
-        left = min(ANSWER, self.until - time.monotonic())
+        end = min(time.monotonic() + ANSWER, self.until)
+        request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode() + b"\n"
+        line = b""
         try:
-            if left <= 0:
-                raise TimeoutError("timed out")
-            if not self.stream:
+            if not self.connection:
                 self.connection = socket.socket(socket.AF_UNIX)
-                self.connection.settimeout(left)
+                self.wait_until(end)
                 self.connection.connect(self.path)
-                self.stream = self.connection.makefile("rwb")
-            self.connection.settimeout(left)
-            request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-            self.stream.write(json.dumps(request).encode() + b"\n")
-            self.stream.flush()
-            line = self.stream.readline()
-            if not line.endswith(b"\n"):
-                raise ConnectionError("herdr-core closed the connection")
+            self.wait_until(end)
+            self.connection.sendall(request)
+            while not line.endswith(b"\n"):
+                self.wait_until(end)
+                part = self.connection.recv(1 << 20)
+                if not part:
+                    raise ConnectionError("herdr-core closed the connection")
+                line += part
             answer = json.loads(line)
         except (OSError, ValueError) as error:
             self.close()
@@ -112,17 +112,18 @@ class Core:
             raise CoreError(answer["error"])
         return answer["result"]
 
+    def wait_until(self, end):
+        """Let the next step of a call wait only until this time. An answer can come in many parts."""
+        left = end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        self.connection.settimeout(left)
+
     def close(self):
         """Close the connection. An answer that comes late must not be the answer of the next call."""
         if self.connection:
-            self.connection.setblocking(False)
             self.connection.close()
-        try:
-            if self.stream:
-                self.stream.close()
-        except OSError:
-            pass  # A part of a request did not go out.
-        self.connection = self.stream = None
+            self.connection = None
 
     def terminals(self):
         """Give the live terminals of this machine as {address: terminal}. On another machine, it is `machine/t7`."""
@@ -473,10 +474,9 @@ def hint_of(active, tab):
     count = sum(not thread["agent"] for thread in active)
     if not count:
         return ""
-    has, show, it = ("has", "shows", "it") if count == 1 else ("have", "show", "them")
-    if tab:
-        return f"{count} of them {has} no agent in Herdr, and {show} below the tab."
-    return f"{count} of them {has} no agent in Herdr. To see {it}, run this in a new tab of Herdr: {command_of('tab')}"
+    has, it = ("has", "it") if count == 1 else ("have", "them")
+    how = f"The tab for {it} is open." if tab else f"To see {it}, run this in a new tab of Herdr: {command_of('tab')}"
+    return f"{count} of them {has} no agent in Herdr. {how}"
 
 
 class Lock:
@@ -521,9 +521,12 @@ def owner_of(path):
 
 
 def folder_here():
-    """Give the folder of this Herdr session. It has the two locks, the status and the pipes."""
-    session = urllib.parse.quote(os.environ.get("HC_SESSION") or "default", safe="")
-    return os.path.join(os.path.expanduser(reader.RECORDS), "sidebar-" + session)
+    """Give the folder of this Herdr session. It has the two locks, the status and the pipes.
+
+    The name comes from the socket, because two programs for one socket must have the same lock. It is `SESSION.sock`.
+    """
+    session = os.path.splitext(os.path.basename(service.socket_of_core()))[0]
+    return os.path.join(os.path.expanduser(reader.RECORDS), "sidebar-" + urllib.parse.quote(session, safe=""))
 
 
 def saved_status(folder):
@@ -672,7 +675,6 @@ def run(core, sidebar, status, options, folder, lock):
                 show = lambda thread: preview(thread, document, options.url, now)
                 sidebar.tab = tab if tab in terminals and described(terminals[tab])["listed"] else None
                 sidebar.update(active, terminals, show)
-                core.until = time.monotonic() + left()
                 sidebar.add(active, terminals, show)
         except (CoreError, *threads.ERRORS) as error:
             failure = failure_of(error)
@@ -699,8 +701,9 @@ def serve(options, folder):
     core, status = Core(service.socket_of_core()), Status(folder)
     sidebar = Sidebar(core, pipes)
     try:
-        wait_for_old_rows(core, status, lock)
-        run(core, sidebar, status, options, folder, lock)
+        with Keys():
+            wait_for_old_rows(core, status, lock)
+            run(core, sidebar, status, options, folder, lock)
     except Exception as error:
         status.show("error", "The program had an error and ended", f"{type(error).__name__}: {reader.clean(str(error))}")
         raise
@@ -711,7 +714,7 @@ def serve(options, folder):
 
 
 class Keys:
-    """The keys of the tab. Ctrl+S and Ctrl+Z must not stop it, because its text would then be out of date."""
+    """The keys of the terminal. Ctrl+S and Ctrl+Z must not stop the program or the tab, because old rows or an old text would stay."""
 
     def __enter__(self):
         for number in (signal.SIGTSTP, signal.SIGTTOU):  # SIGTTOU stops a background program that changes the keys.
@@ -737,9 +740,9 @@ def show_tab(folder):
         sys.exit("Run this command in a tab of Herdr, on the machine that has T3 Code.")
     try:
         own = Core(service.socket_of_core()).terminals().get(address)
-    except (CoreError, OSError):
-        own = None  # The program says what is wrong with herdr-core.
-    if own and not own["labels"].get("herdr.tab"):
+    except (CoreError, OSError) as error:
+        sys.exit(f"Try again in a moment: {reader.clean(str(error))}")
+    if not own or not own["labels"].get("herdr.tab"):
         sys.exit("This terminal is not in a tab of Herdr. Open a new tab, and run the command there.")
     path = os.path.join(folder, "tab")
     lock = Lock(path, address, f"The T3 threads already have a tab. It is terminal {owner_of(path)}.")
@@ -824,6 +827,8 @@ def main():
         signal.signal(ending, lambda *_: sys.exit(0))
     if options.command == "remove":
         return service.remove()
+    if options.command == "status":
+        service.use_environment()  # A shell outside Herdr must find the program too.
     folder = folder_here()
     if options.command in ("setup", "run"):
         return (setup if options.command == "setup" else serve)(options, folder)

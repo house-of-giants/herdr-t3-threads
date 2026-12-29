@@ -46,6 +46,18 @@ WantedBy=default.target
 """
 
 
+def use_environment():
+    """If there is a service, take the environment that it has."""
+    try:
+        with open(unit_path(), encoding="utf-8") as file:
+            values = [line.partition("=")[2] for line in file if line.startswith("Environment=")]
+    except FileNotFoundError:
+        return
+    for name in KEPT:
+        os.environ.pop(name, None)
+    os.environ.update(json.loads(value.replace("%%", "%")).split("=", 1) for value in values)
+
+
 def systemctl(*words):
     result = subprocess.run(["systemctl", "--user", *words], capture_output=True, text=True)
     if result.returncode:
@@ -64,7 +76,11 @@ def setup(command):
         file.write(unit(command, os.environ))
     print(f"Wrote {path}")
     systemctl("daemon-reload")
-    systemctl("enable", NAME)
+    try:
+        systemctl("enable", NAME)
+    except SystemExit:
+        os.unlink(path)  # systemd looks in another folder, for example because only this shell has XDG_CONFIG_HOME.
+        raise
     systemctl("restart", NAME)
 
 

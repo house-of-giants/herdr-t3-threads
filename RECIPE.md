@@ -93,7 +93,7 @@ One folder, `mods/t3-threads`. It is a valid mod by itself.
 
 A row is `terminal.run` with the agent as `parent`, `no_notify`, `rm` and the label `t3-threads=<thread id>`. Its program is `cat` on a named pipe (`gnucat` where it exists, because the `cat` of Ubuntu 26.04 needs ten times the memory). Only `sidebar.py` has the other end of the pipe, so the system ends the rows when that program ends.
 
-The program and the tab each have a lock (`flock`) in one folder, with the address of the tab in the second one. The program reads that lock to find the tab. The locks go away with their programs, also after `kill -9`. The status is a small JSON file in the same folder.
+The program and the tab each have a lock (`flock`) in one folder, with the address of the tab in the second one. The program reads that lock to find the tab. The name of the folder comes from the socket of herdr-core, so two programs for one socket always share the lock. The locks go away with their programs, also after `kill -9`. The status is a small JSON file in the same folder.
 
 The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. The input has the source of the three Python files, so it also runs on another machine without a copy. It goes in parts, because Linux takes at most 128 KiB in one argument. Only terminals of Hermes give their command line.
 
@@ -107,7 +107,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - In a unit file, `%` and `$` have a meaning. Write `%%` and `$$`.
 - A row shows its name, and never the title of its terminal. A name has 1 to 32 characters of `a-z 0-9 - _ .`, belongs to one live terminal, and cannot look like an address, for example `t3`.
 - herdr-core cannot give a terminal another parent. To move a row, end it and start a new one. The old one keeps its name until herdr-core removed it, which can take more than half a second. Wait for that, or the row gets another name.
-- Ctrl+S stops the output of a terminal, and a program that prints then waits. Turn it off (`-ixon`) in each row and in the tab.
+- Ctrl+S stops the output of a terminal, and a program that prints then waits. Turn it off (`-ixon`) in each row, in the tab, and in the program itself if a person runs it in a terminal.
 - A pipe can take a part of a text. Keep the rest and send it later, or the end of a long preview never arrives.
 - After `kill -9`, the old rows need up to a second to end. A new program waits for them, or a thread has two rows. Give each program its own folder for its pipes.
 - `terminal.list` can have terminals of other machines, for example `box/t7`. They are not here.

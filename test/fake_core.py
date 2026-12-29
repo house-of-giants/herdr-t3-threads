@@ -72,7 +72,7 @@ class Core:
     def __init__(self, folder):
         # The path of a socket has a limit of about 100 characters. The folder of a test can be longer.
         self.folder = tempfile.mkdtemp(prefix="core-", dir="/tmp")
-        self.path = os.path.join(self.folder, "sock")
+        self.path = os.path.join(self.folder, "test.sock")  # herdr-core names the socket after the session.
         self.env = {"PATH": os.environ["PATH"], "HOME": folder, "HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.path}
         self.live, self.lock, self.count = {}, threading.RLock(), 0
         self.finished = []  # The addresses that stay in the list after the end, because they have no `rm`.
@@ -81,6 +81,7 @@ class Core:
         self.row_argv = None  # The program for each new row, in place of the one in the call.
         self.broken = None  # A function that tells if a call fails, from its method.
         self.silent = ()  # The methods that herdr-core takes but does not answer.
+        self.crumbs = False  # True if an answer comes in small parts and never ends.
         self.ignored = []  # The calls that got no answer.
         self.answered = 0  # The time of the last answer.
         self.connections = set()
@@ -97,6 +98,9 @@ class Core:
                     if request["method"] in core.silent:
                         core.ignored.append(request["method"])
                         continue
+                    if core.crumbs:
+                        core.send_crumbs(self.wfile)
+                        return
                     core.calls.append((request["method"], request["params"]))
                     try:
                         answer = {"result": core.answer(request["method"], request["params"])}
@@ -118,6 +122,14 @@ class Core:
     def listen(self):
         self.server = self.serve()
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+
+    def send_crumbs(self, file):
+        try:
+            while self.crumbs:
+                file.write(b" ")
+                time.sleep(0.05)
+        except OSError:
+            pass  # The program closed the connection.
 
     def restart(self):
         """End each connection and make a new socket. The terminals stay, as with the holder of herdr-core."""

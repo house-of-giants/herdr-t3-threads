@@ -1,3 +1,4 @@
+import configparser
 import fcntl
 import json
 import os
@@ -109,7 +110,10 @@ class SidebarTest(ReaderTest):
     def said(self, *words, **more):
         """Give the exit code and the output of a command."""
         with self.command(*words, **more) as process:
-            said = process.communicate(timeout=10)[0]
+            try:
+                said = process.communicate(timeout=10)[0]
+            finally:
+                process.kill()  # If it did not end, this is an error, and the test must not wait.
         return process.returncode, said
 
     def end_later(self, process):
@@ -458,6 +462,7 @@ class Moves(SidebarTest):
         own = sidebar.Sidebar(sidebar.Core(self.core.path), self.home)
         own.tab = tab
         self.addCleanup(own.focus.close)
+        self.addCleanup(own.core.close)
         self.addCleanup(own.clear)
         below, other = thread("Fix it", id="a", agent=agent), thread("Look at it", id="b")
         terminals = own.core.terminals
@@ -761,7 +766,7 @@ class Background(BackgroundTest):
                 self.until(("T3 threads", "idle"), self.title)
                 page = self.core.live[tab].page()
                 self.assertEqual(page.splitlines()[:2], ["T3 threads", "2 active threads."])
-                self.assertRegex(self.said("status")[1], r"^T3 threads\n2 active threads.\n1 of them has no agent in Herdr, and shows below the tab.\nSince ")
+                self.assertRegex(self.said("status")[1], r"^T3 threads\n2 active threads.\n1 of them has no agent in Herdr. The tab for it is open.\nSince ")
                 self.reads()
                 self.core.kill(tab, number)
                 self.until(["a"], lambda: list(self.rows()))
@@ -851,6 +856,28 @@ class Background(BackgroundTest):
         self.assertEqual(self.said("status")[0], 1)
         self.assertFalse(os.path.exists(self.folder))
 
+    def test_no_key_stops_the_program_in_a_terminal(self):
+        """Without systemd, a person runs the program in a tab. The shell there has job control."""
+        shell = self.core.run(["sh", "-mc", f"{shlex.join([sys.executable, '-c', PROGRAM, 'run'])}; sleep 60"], labels={"herdr.tab": "x"})
+        self.started("a")
+        for number, key in enumerate((b"\x13", b"\x1a")):  # Ctrl+S and Ctrl+Z.
+            with self.subTest(key):
+                shell.type(key)
+                time.sleep(0.2)
+                self.t3.thread(f"new{number}", "running")
+                time.sleep(0.3)  # The program prints a new status. The next change must also arrive.
+                self.set_run("a", ("failed", "running")[number])
+                self.until(("error", "working")[number], lambda: self.rows()["a"][2])
+        shell.type(b"\x03")
+        self.until({}, self.rows)
+
+    def test_a_second_program_for_the_same_herdr_does_not_start_with_another_environment(self):
+        self.start_program()
+        self.until(["a"], lambda: list(self.rows()))
+        for session in ("", "other"):
+            code, said = self.said("run", HC_SESSION=session)
+            self.assertEqual((code, "The program already runs" in said), (1, True))
+
     def test_a_tab_that_herdr_does_not_list_gets_no_rows(self):
         self.start()
         self.until(["a", "b"], lambda: sorted(self.rows()))
@@ -896,7 +923,9 @@ class Limits(BackgroundTest):
         def damage_t3(): self.t3.write("server-runtime.json", "{")
         def silence_core(): self.core.silent = ("terminal.list",)
         def silence_t3(): open(mark, "w").close()
-        for name, second, poll in (("herdr-core", silence_core, 0.5), ("T3 Code", silence_t3, 0.5), ("herdr-core", silence_core, 1)):
+        def slow_core(): self.core.crumbs = True
+        for name, second, poll in (("herdr-core", silence_core, 0.5), ("T3 Code", silence_t3, 0.5), ("herdr-core", silence_core, 1),
+                                   ("herdr-core, in small parts", slow_core, 0.5)):
             with self.subTest(name, poll=poll):
                 self.start_program(code=self.times(slow, POLL=poll, OLD=1.6, ANSWER=4))
                 self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
@@ -911,10 +940,27 @@ class Limits(BackgroundTest):
                 self.assertLess(time.monotonic() - begin, 2.5)
                 self.program.kill()
                 self.program.wait(5)
-                self.core.silent = ()
+                self.core.silent, self.core.crumbs = (), False
                 if os.path.exists(mark):
                     os.unlink(mark)
                 self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
+
+    def test_a_missing_row_gives_an_old_row_no_more_time(self):
+        """The limit for the missing row is over long before. The reads are at each full second, and the limit for old rows is at 1.6 seconds."""
+        self.start_program(code=self.times(POLL=1, OLD=1.6, ANSWER=4))
+        self.started("a")
+        self.core.refused = "spawn_failed"
+        self.t3.thread("c", "running")
+        self.record("c", self.agent)
+        self.until(True, lambda: self.said("status")[1].startswith("A thread has no row"))
+        self.reads(1)
+        begin = time.monotonic()
+        self.t3.write("server-runtime.json", "{")
+        self.reads(1)
+        time.sleep(0.1)
+        self.core.silent = ("terminal.list",)
+        self.until({}, self.rows)
+        self.assertLess(time.monotonic() - begin, 2.5)
 
     def test_new_rows_without_an_answer_do_not_keep_an_old_row(self):
         self.start_program(code=self.times(POLL=0.2, OLD=30, ANSWER=0.4))
@@ -1013,6 +1059,27 @@ echo "$*" >> {shlex.quote(self.calls)}
         shown = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(self.program.pid)], capture_output=True, text=True).stdout
         self.assertTrue(shown.startswith(python + " "), "systemd must send its signals to the program itself and not to a shell")
 
+    def test_the_status_is_the_one_of_the_service_in_each_shell(self):
+        """A shell outside Herdr does not have the variables that `setup` had."""
+        self.tool("setup")
+        self.service()
+        self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
+        for env in ({"HC_SESSION": "", "HC_TERMINAL_SOCKET": ""}, {"HC_SESSION": "other", "HC_TERMINAL_SOCKET": "/run/other.sock"}):
+            code, said = self.tool("status", **env)
+            self.assertEqual((code, said.splitlines()[0]), (0, "T3 threads"))
+
+    def test_the_status_of_a_service_without_variables_does_not_use_those_of_the_shell(self):
+        """This happens if the person ran `setup` over SSH, and `status` in a tab of another Herdr session."""
+        self.tool("setup", HC_SESSION="", HC_TERMINAL_SOCKET="")
+        folder = os.path.join(os.path.dirname(self.folder), "sidebar-default")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "status.json"), "w", encoding="utf-8") as file:
+            json.dump({"now": {"state": "idle", "title": "T3 threads", "text": "", "since": 0}}, file)
+        with open(os.path.join(folder, "lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            code, said = self.tool("status")
+        self.assertEqual((code, said.splitlines()[0]), (0, "T3 threads"))
+
     def test_a_second_setup_waits_for_the_status_of_the_new_program(self):
         os.makedirs(self.folder)
         def save(title, since):
@@ -1040,10 +1107,9 @@ echo "$*" >> {shlex.quote(self.calls)}
 
     def test_the_service_starts_again_after_each_end_and_after_a_login(self):
         self.tool("setup")
-        with open(self.unit, encoding="utf-8") as file:
-            lines = file.read().splitlines()
-        self.assertLess(lines.index("[Service]"), lines.index("Restart=always"))
-        self.assertLess(lines.index("[Install]"), lines.index("WantedBy=default.target"))
+        unit = configparser.ConfigParser(strict=False, interpolation=None)  # One name can be there more than one time.
+        unit.read(self.unit, encoding="utf-8")
+        self.assertEqual((unit["Service"]["Restart"], unit["Install"]["WantedBy"]), ("always", "default.target"))
 
     def test_remove_stops_the_service_and_removes_its_file(self):
         self.tool("setup")
@@ -1060,6 +1126,13 @@ echo "$*" >> {shlex.quote(self.calls)}
         code, said = self.tool("setup")
         self.assertEqual((code, "` failed: no bus" in said, "Traceback" in said), (1, True, False))
         self.assertFalse(os.path.exists(self.unit), "`remove` could not remove it, because systemd does not answer")
+
+    def test_a_file_that_systemd_does_not_find_goes_away_again(self):
+        """This happens if only the shell has XDG_CONFIG_HOME."""
+        with open(os.path.join(self.units, "systemctl"), "w", encoding="utf-8") as file:
+            file.write('#!/bin/sh\n[ "$2" != enable ] || { echo "no such unit" >&2; exit 1; }\n')
+        code, said = self.tool("setup")
+        self.assertEqual((code, "failed: no such unit" in said, os.path.exists(self.unit)), (1, True, False))
 
     def test_a_computer_without_systemd_gets_no_file(self):
         code, said = self.tool("setup", PATH=os.path.join(self.home, "empty"))
@@ -1089,6 +1162,11 @@ class Start(SidebarTest):
         hidden = self.core.run([sys.executable, "-c", PROGRAM, "tab"])
         self.assertEqual(hidden.program.wait(5), 1)
         self.until(True, lambda: b"not in a tab of Herdr" in hidden.output)
+        # Without an answer, the program cannot know if it is in a tab. If it takes the lock, a real tab cannot start.
+        self.core.silent = ("terminal.list",)
+        hidden = self.core.run([sys.executable, "-c", PROGRAM.replace("sys.exit(", "sidebar.ANSWER = 0.2; sys.exit("), "tab"])
+        self.assertEqual(hidden.program.wait(5), 1)
+        self.until(True, lambda: b"no answer from herdr-core" in hidden.output)
 
     def test_an_address_that_is_not_a_web_address_is_an_error(self):
         for address in ("t3.example.com", "https://t3.example.com/?a=1", "https://t3.example.com/#a", "https://a\x1b]0;x"):
