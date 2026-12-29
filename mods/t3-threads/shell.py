@@ -13,7 +13,7 @@ ID = re.compile(r"(?<![\w%-])[a-z]+:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(
 # With --wait, the reply of the thread comes after its id, and can have other ids. T3 Code writes the id in one of these two forms.
 WITH_WAIT = re.compile(r'^\s*(?:Thread |\{\s*"threadId"\s*:\s*")(' + ID.pattern + r')(?="|\s*$)', re.MULTILINE)
 
-PLAIN, IN_QUOTES = re.compile(r"""[^\\'"`$()\s;&|#<]+"""), re.compile(r'[^\\"`$]+')
+PLAIN, IN_QUOTES = re.compile(r"""[^\\'"`$()\s;&|#<>]+"""), re.compile(r'[^\\"`$]+')
 WITH_ESCAPES = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)  # $'…' can have \' in it.
 # `<<` and the word that ends the here-document. The word can have quotes and backslashes. `<<<` has no document.
 HEREDOC = re.compile(r"""(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|<>()'"\\])+)""")
@@ -24,7 +24,7 @@ BEFORE = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"
 LOOPS = {"for", "while", "until", "xargs"}  # These can run one command more than one time.
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 VALUED = {"xargs -I", "xargs -P", "xargs -L", "env -u", "sudo -u", "timeout -s", "timeout -k"}  # These options have a value in the next word.
-ELSEWHERE = ["|"]
+ELSEWHERE, TO_FILE = ["|"], "\0>"  # A command of a shell cannot have the sign \0.
 
 
 class Unknown(Exception):
@@ -47,7 +47,7 @@ class Start:
 def commands_in(text):
     """Give the words of each simple command in a shell text, also of those in $( ), ( ) and ` `.
 
-    ELSEWHERE comes after the commands that write to a pipe or into a $( ).
+    ELSEWHERE comes after the commands that write to a pipe or into a $( ). TO_FILE is between the words of one that writes to a file.
     A text in quotes stays in its word.
     """
     found, outer = [], []  # `outer` has the commands around a $( ), as (its closing sign, words, word, is quoted, is a list).
@@ -115,6 +115,11 @@ def commands_in(text):
             if sign == "\n" and ends:
                 at = after_documents(text, at, ends)
                 ends = []
+        elif sign == ">" and word not in (["2"], ["2", ">"]) and not re.match(r"&[\d-]", text[at:at + 2]):
+            if word is not None:
+                words.append("".join(word))
+            words.append(TO_FILE)
+            word = None
         elif sign == "#" and word is None:
             at = text.find("\n", at) if text.find("\n", at) >= 0 else len(text)
         else:
@@ -166,7 +171,7 @@ def read(text, depth=0):
         elif depth < 3 and len(program) > 2 and os.path.basename(program[0]) in SHELLS and re.fullmatch(r"-[a-z]*c", program[1]):
             inner = read(program[2], depth + 1)
             starts, waits, is_elsewhere = starts + inner[0], waits or inner[1], is_elsewhere or inner[2]
-        is_elsewhere = is_elsewhere or waits and (words is ELSEWHERE or any(re.match("1?>", word) for word in words))
+        is_elsewhere = is_elsewhere or waits and (words is ELSEWHERE or TO_FILE in words)
     return math.inf if starts and is_loop else starts, waits, is_elsewhere
 
 
