@@ -50,7 +50,7 @@ test("a click while T3 Code does not run says so and opens nothing", async () =>
 /** Give a thread and its agent in a terminal of Herdr. */
 const withAgent = (address, local = address) => {
   const program = { key: "hermes", name: "Hermes" };
-  herdr.terminals = [{ address, created_ms: 5, program, foreground: { pid: 7, argv: ["hermes"] }, parent: null }];
+  herdr.terminals = [{ address, state: "live", created_ms: 5, program, foreground: { pid: 7, argv: ["hermes"] }, parent: null }];
   herdr.agents = [{ address, program, pane: "pane-9", tab: "x", tab_name: "Checkout", space_name: "Storefront" }];
   return { ...thread("a"), agent: local };
 };
@@ -66,6 +66,12 @@ test("a thread stays under its agent when one read fails", async () => {
   herdr.answer = null;
   await tick();
   assert.ok(find(panel.render(), "group-t1"));
+  const program = { key: "codex", name: "Codex" };
+  Object.assign(herdr.terminals[0], { program });
+  Object.assign(herdr.agents[0], { program });
+  await tick();
+  assert.equal(find(panel.render(), "group-t1"), undefined, "another agent has the terminal now");
+  assert.ok(find(panel.render(), "thread-a"));
 });
 
 test("with a machine in the settings, one program runs there and gets its terminals", async () => {
@@ -81,7 +87,7 @@ test("with a machine in the settings, one program runs there and gets its termin
 test("the program that the panel sends runs without a file of the mod, also with many long terminals", async () => {
   herdr.settings = '{"data": "/no/such/文件夹 🎉"}';
   const program_of = { key: "hermes", name: "Hermes" }, argv = ["hermes", "é".repeat(3900)];
-  herdr.terminals = Array.from({ length: 60 }, (_, index) => ({ address: `t${index}`, created_ms: 5, program: program_of, foreground: { pid: 7, argv } }));
+  herdr.terminals = Array.from({ length: 60 }, (_, index) => ({ address: `t${index}`, state: "live", created_ms: 5, program: program_of, foreground: { pid: 7, argv } }));
   herdr.files = name => readFile(new URL(name.split("/").pop(), folder), "utf8");
   await start(answer());
   const [[program, given]] = herdr.execs;

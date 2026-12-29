@@ -21,9 +21,11 @@ import os
 import re
 import select
 import shlex
+import shutil
 import signal
 import socket
 import sys
+import tempfile
 import termios
 import time
 import unicodedata
@@ -45,9 +47,11 @@ STATES = {"needs_you": "blocked", "working": "working", "failed": "error"}
 # The shell opens the pipe for both directions first, because that never waits. If this program is gone
 # at that time, `cat` finds the end of the pipe at once.
 ROW = 'exec 4<>"$1" 3<"$1" 4>&- 5<>"$2"; stty -echo -icanon -ixon; cat </dev/tty >&5 & exec cat <&3'
+PROGRAM, LABEL = "T3 thread", "t3-threads"  # The name of the program of a row, and the label of its terminal.
 FOCUS_REPORTS, FOCUS = "\x1b[?1004h", b"\x1b[I"
 
 NAME_LENGTH = 32  # The limit of herdr-core.
+LONG = 10000  # The longest title in a preview. A pipe takes 64 KiB, which is more than this.
 TRIES = 5  # How many names to try for a row.
 
 
@@ -95,8 +99,8 @@ class Core:
 
     def start(self, name, parent, pipes, thread_id):
         # `rm` removes the terminal when it ends. `no_notify` keeps notes about it out of the agent.
-        return self.call("terminal.run", argv=["sh", "-c", ROW, "T3 thread", *pipes], name=name, parent=parent,
-                         labels={"t3-threads": thread_id}, no_notify=True, rm=True)
+        return self.call("terminal.run", argv=["sh", "-c", ROW, PROGRAM, *pipes], name=name, parent=parent,
+                         labels={LABEL: thread_id}, no_notify=True, rm=True)
 
 
 def described(terminal):
@@ -106,6 +110,11 @@ def described(terminal):
             "argv": program.get("argv") or [], "created": terminal["created_ms"], "parent": terminal["parent"],
             # Herdr lists a terminal that has a place in a tab and a program that reports a status.
             "listed": bool(status and terminal["labels"].get("herdr.tab"))}
+
+
+def agent_in(terminal):
+    """Give the agent in a terminal and the number of its process."""
+    return (terminal.get("status") or {}).get("app"), (terminal.get("foreground") or {}).get("pid")
 
 
 def slug(text):
@@ -174,7 +183,9 @@ def page(*lines):
 def preview(thread, document, url, now):
     """Give the text of a row. reader.py made the title and the project safe for a terminal."""
     facts = [("Status", WORDS[thread["status"]]), ("For", age_of(thread["since"], now)), ("Project", thread["project"])]
-    return FOCUS_REPORTS + page(f"\x1b[1m{thread['title'][:1000]}\x1b[22m", "",
+    title = thread["title"]
+    title = title if len(title) <= LONG else title[:LONG] + "…"
+    return FOCUS_REPORTS + page(f"\x1b[1m{title}\x1b[22m", "",
                 *(f"\x1b[2m{name:9}\x1b[22m{value}" for name, value in facts if value), "",
                 *(f"\x1b]8;;{address}\x1b\\\x1b[4m{text}\x1b[24m\x1b]8;;\x1b\\" for text, address in
                   links_of(thread, document, url)),
@@ -215,9 +226,10 @@ class Row:
             self.state, self.text = state, text
 
     def send(self, text):
-        """Tell if the pipe took the text. It is full when the program of the row does not read."""
+        """Tell if the pipe took all of the text. It is full when the program of the row does not read."""
+        data = text.encode()
         try:
-            return os.write(self.pipe.end, text.encode()) > 0
+            return os.write(self.pipe.end, data) == len(data)
         except BlockingIOError:
             return False
 
@@ -255,6 +267,13 @@ class Sidebar:
         row = self.ending[thread_id] = self.rows.pop(thread_id)
         row.pipe.close()
 
+    def end_uncertain(self, terminals):
+        """After a failed read, end each row whose agent has another program in its terminal now."""
+        for thread_id, row in list(self.rows.items()):
+            parent = terminals.get(row.parent)
+            if parent and row.parent != self.address and agent_in(parent) != row.agent:
+                self.end(thread_id)
+
     def clear(self):
         for thread_id in list(self.rows):
             self.end(thread_id)
@@ -262,10 +281,24 @@ class Sidebar:
     def wait(self, seconds):
         """Wait for the next read. If the person opens a row in this time, print the rows again."""
         end = time.monotonic() + seconds
-        while select.select([self.focus.end], [], [], max(0, end - time.monotonic()))[0]:
-            if FOCUS in os.read(self.focus.end, 4096):
+        while time.monotonic() < end:
+            is_ready = select.select([self.focus.end], [], [], max(0, end - time.monotonic()))[0]
+            if is_ready and FOCUS in os.read(self.focus.end, 4096):
                 for row in self.rows.values():
                     row.send(row.text or "")
+
+    def wait_for_old_rows(self):
+        """Wait for the end of the rows of an earlier program, or a thread has two rows for a moment.
+
+        They end in less than a second. If something removed the folder of that program, it ends after its next read.
+        """
+        end = time.monotonic() + POLL + 2 * ENDING
+        is_old = lambda each: LABEL in each["labels"] and each["argv"][3:4] == [PROGRAM]
+        try:
+            while time.monotonic() < end and any(map(is_old, self.core.terminals().values())):
+                time.sleep(0.05)
+        except (CoreError, OSError):
+            pass  # `run` tries again and shows the error.
 
     def wait_for_ends(self, terminals):
         """Wait a short time until herdr-core has none of the rows that this program ended. Give its terminals."""
@@ -295,7 +328,7 @@ class Sidebar:
                 continue
             row = self.rows.get(thread["id"]) or self.start(thread, terminals)
             if row:
-                row.version = version_of(thread)
+                row.version, row.agent = version_of(thread), agent_in(terminals.get(row.parent, {}))
                 row.show(STATES.get(thread["status"], "idle"), show(thread))
 
     def start(self, thread, terminals):
@@ -367,6 +400,7 @@ def run(core, sidebar, tab, options, folder):
     good = full = time.monotonic()  # The times of the last good read, and of the last update without a missing row.
     while True:
         folder.check()
+        terminals = {}
         try:
             terminals = core.terminals()
             sidebar.notice_ends(terminals)
@@ -378,6 +412,7 @@ def run(core, sidebar, tab, options, folder):
                 now = datetime.now(timezone.utc)
                 sidebar.update(document["threads"], terminals, lambda thread: preview(thread, document, options.url, now))
         except (CoreError, *threads.ERRORS) as error:
+            sidebar.end_uncertain(terminals)
             if time.monotonic() - good > OLD:
                 sidebar.clear()
                 tab.show("error", "Cannot read T3 Code", f"{type(error).__name__}: {reader.clean(str(error))}")
@@ -416,8 +451,10 @@ class Folder:
         self.lock.write(address)
         self.lock.flush()
         for name in os.listdir(self.path):
-            if name.isdigit():
-                os.unlink(os.path.join(self.path, name))  # A program that ended with `kill -9` left this pipe.
+            if name.startswith("pipes-"):
+                shutil.rmtree(os.path.join(self.path, name))  # A program that ended with `kill -9` left its pipes.
+        # Each program has its own folder. Thus it can never remove a pipe of another program.
+        self.pipes = tempfile.mkdtemp(prefix="pipes-", dir=self.path)
 
     def check(self):
         """End the program if its lock is gone, because a second program can then start."""
@@ -475,16 +512,19 @@ def main():
     folder = Folder(os.environ.get("HC_SESSION") or "default", address)
     for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(ending, lambda *_: sys.exit(0))
-    sidebar = Sidebar(core, address, folder.path)
+    sidebar = Sidebar(core, address, folder.pipes)
     command = command_of(os.path.abspath(__file__), sys.argv[1:], os.path.expanduser("~"))
     try:
         with Keys():
+            sidebar.wait_for_old_rows()
             run(core, sidebar, Tab(reader.clean(command)), options, folder)
     finally:
         sidebar.clear()
         sidebar.focus.close()
+        shutil.rmtree(folder.pipes, ignore_errors=True)
         try:
-            print("\x1b[?25h\r", flush=True)
+            # The tab can still have a shell. It must not look like a list that runs.
+            print(f"\x1b]0;\x07{report('idle')}{page()}\x1b[?25h", end="", flush=True)
         except OSError:
             pass  # The tab is closed.
 

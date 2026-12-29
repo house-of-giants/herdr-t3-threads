@@ -44,11 +44,21 @@ export function terminalsOf(terminals, agents, machine) {
   const listed = new Set(agents.map(agent => agent.address));
   const local = address => address && machineOf(address) === machine ? address.slice(machine ? machine.length + 1 : 0) : null;
   const argvOf = terminal => WITH_SESSIONS.includes(terminal.program?.key) ? terminal.foreground?.argv ?? [] : [];
-  return terminals.filter(terminal => machineOf(terminal.address) === machine).map(terminal => ({
+  return terminals.filter(terminal => terminal.state === "live" && machineOf(terminal.address) === machine).map(terminal => ({
     address: local(terminal.address), agent: terminal.program?.key ?? null,
     pid: terminal.foreground?.pid ?? null, argv: argvOf(terminal).map(each => each.length > 4000 ? "" : each),
     created: terminal.created_ms ?? 0, parent: local(terminal.parent), listed: listed.has(terminal.address),
   }));
+}
+
+/** After a failed read, remove the agent of a thread if its terminal has another program now. The two
+ *  lists are answers of terminalsOf, from the last good read and from now. */
+export function certain(threads, before, now) {
+  const programOf = (list, address) => {
+    const terminal = list.find(each => each.address === address);
+    return terminal && `${terminal.created} ${terminal.agent} ${terminal.pid}`;
+  };
+  return threads.map(thread => thread.agent && programOf(before, thread.agent) !== programOf(now, thread.agent) ? { ...thread, agent: null } : thread);
 }
 
 const PART = 100000; // Linux takes at most 131072 bytes in one argument.

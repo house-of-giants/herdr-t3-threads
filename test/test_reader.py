@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 from t3_data import T3, at
 
@@ -311,8 +312,9 @@ class Source(ReaderTest):
     def test_the_document_tells_how_to_open_a_thread_and_if_t3_runs(self):
         ended = subprocess.Popen(["true"])
         ended.wait()
-        for pid, is_running in ((os.getpid(), True), (ended.pid, False)):
-            self.t3.write("server-runtime.json", json.dumps({"pid": pid, "origin": "http://127.0.0.1:3773"}))
+        now = datetime.now(timezone.utc).isoformat()
+        for pid, is_running in ((os.getpid(), True), (ended.pid, False), (2 ** 32, False)):
+            self.t3.write("server-runtime.json", json.dumps({"pid": pid, "startedAt": now, "origin": "http://127.0.0.1:3773"}))
             document = self.read()
             self.assertEqual((document["environment"], document["origin"], document["app"], document["running"]),
                              ("env-1", "http://127.0.0.1:3773", False, is_running))

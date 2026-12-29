@@ -12,7 +12,7 @@ It writes one small file in ~/.local/state/herdr-t3-threads on this machine. Run
 machine that has T3 Code. Two commands can run at the same time.
 
 A terminal address such as t7 is not unique: two Herdr sessions can each have a t7. Thus the file
-also has the time when the terminal started, which the command asks from `hc`.
+also has the time when the terminal started. The command asks `hc` for it.
 """
 import argparse
 import json
@@ -26,13 +26,14 @@ RECORDS = "~/.local/state/herdr-t3-threads"  # reader.py reads here.
 SESSION_VARIABLES = {"hermes": "HERMES_SESSION_ID"}
 
 
-def start_of(address):
-    """Ask Herdr for the time when a terminal started, in milliseconds."""
+def terminal(name):
+    """Ask Herdr for the address of a terminal and for the time when it started, in milliseconds."""
     try:
-        result = subprocess.run(["hc", "get", address, "--json"], capture_output=True, text=True, timeout=10)
-        return int(json.loads(result.stdout)["created_ms"])
+        result = subprocess.run(["hc", "get", name, "--json"], capture_output=True, text=True, timeout=10)
+        facts = json.loads(result.stdout)
+        return {"terminal": facts["address"], "created": int(facts["created_ms"])}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-        sys.exit(f"record.py: no answer from `hc get {address}`, so nothing is recorded ({type(error).__name__})")
+        sys.exit(f"record.py: no answer from `hc get {name}`, so nothing is recorded ({type(error).__name__})")
 
 
 def source(options, environment):
@@ -40,12 +41,12 @@ def source(options, environment):
     if options.session:
         return {"agent": options.agent, "session": options.session}
     if options.terminal:
-        return {"terminal": options.terminal, "created": start_of(options.terminal)}
+        return terminal(options.terminal)
     for agent, variable in SESSION_VARIABLES.items():
         if environment.get(variable):
             return {"agent": agent, "session": environment[variable]}
     if environment.get("HC_TERMINAL_ID"):
-        return {"terminal": environment["HC_TERMINAL_ID"], "created": start_of(environment["HC_TERMINAL_ID"])}
+        return terminal(environment["HC_TERMINAL_ID"])
     return None
 
 

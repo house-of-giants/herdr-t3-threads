@@ -53,7 +53,7 @@ In the sidebar:
 - A thread moves when its agent closes, and moves back when the agent resumes in another tab.
 - Ctrl+C in a preview closes the row. The row stays away until the status or the time of its thread changes.
 - If herdr-core refuses a row for 12 seconds, the title of the tab says that a thread has no row.
-- If one read fails, the rows stay for 12 seconds. If T3 Code stops or has a different schema, the rows go away at once.
+- If one read fails, the rows stay for 12 seconds, but a row goes away if its agent has another program now. If T3 Code stops or has a different schema, the rows go away at once.
 - A stop of T3 Code shows as `done`, which Herdr clears when the person looks at the tab. A schema that the program does not know shows as `error`.
 - When the program ends in any way, all rows end.
 
@@ -96,6 +96,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - A row shows its name, and never the title of its terminal. A name has 1 to 32 characters of `a-z 0-9 - _ .`, belongs to one live terminal, and cannot look like an address, for example `t3`.
 - herdr-core cannot give a terminal another parent. To move a row, end it and start a new one. The old one keeps its name until herdr-core removed it, which can take more than half a second. Wait for that, or the row gets another name.
 - Ctrl+S stops the output of a terminal, and a program that prints then waits. Turn it off (`-ixon`) in each row and in the tab.
+- After `kill -9`, the old rows need up to a second to end. A new program waits for them, or a thread has two rows. Give each program its own folder for its pipes.
 - `terminal.list` can have terminals of other machines, for example `box/t7`. They are not here.
 - A terminal address is not unique. Two Herdr sessions can each have a `t7`. Compare the start time too.
 - herdr-core gives the reason `killed` when the person closes a row and also when the agent of the row ends. Look at the agent to know which one it was.
@@ -111,7 +112,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - The T3 Code tables can have gigabytes of payload. Use `indexed by`, so that a missing index is an error and not a slow scan. The expression in the query must be the same as the one in the index.
 - T3 Code keeps a cancelled run for a queued message that never started. It is not the newest run.
 - Only the desktop app writes `desktop-host-scope`. T3 Code 0.1.17 does not write `desktop-last-started-version`, but an update can leave an old one.
-- T3 Code deletes `server-runtime.json` when it stops. A missing file means that it is not running.
+- T3 Code deletes `server-runtime.json` when it stops. A missing file means that it is not running. After a crash the file stays, and another program can get its `pid`. Compare `startedAt` with the start of the process.
 - The address of a terminal can be `t3`. The key of the T3 group must be a different text.
 - A Hermes process can have its `--resume` option inside the source of `python3 -c`. Read the argument list there, and do not search the text, because a prompt can have the same words. The option also keeps its first value after `/new`, so the file in `~/.hermes/terminal-sessions` comes first.
 - On macOS without the developer tools, each start of `python3` can open an install dialog. After this failure, the panel waits 60 seconds.

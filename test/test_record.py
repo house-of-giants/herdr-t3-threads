@@ -15,7 +15,8 @@ CLEAN = {"PATH": os.environ["PATH"]}
 HC = """#!/bin/sh
 [ "$1 $3" = "get --json" ] || exit 2
 [ "$2" != t99 ] || { echo '{"error": {"kind": "not_found"}}'; exit 1; }
-[ "$HC_SESSION" = other ] && echo '{"created_ms": 900}' || echo '{"created_ms": 500}'
+[ "$HC_SESSION" = other ] && start=900 || start=500
+echo "{\\"address\\": \\"${2#name-of-}\\", \\"created_ms\\": $start}"
 """
 
 
@@ -42,6 +43,7 @@ class Record(ReaderTest):
             "terminal": ([], {"HC_TERMINAL_ID": "t7"}, ("t7", 500, None, None)),
             "terminal of another Herdr session": ([], {"HC_TERMINAL_ID": "t7", "HC_SESSION": "other"}, ("t7", 900, None, None)),
             "session before terminal": ([], {"HC_TERMINAL_ID": "t7", "HERMES_SESSION_ID": "s1"}, (None, None, "hermes", "s1")),
+            "terminal name": (["--terminal", "name-of-t9"], {}, ("t9", 500, None, None)),
             "terminal option": (["--terminal", "t9"], {"HERMES_SESSION_ID": "s1"}, ("t9", 500, None, None)),
             "session option": (["--agent", "other", "--session", "s2"], {"HC_TERMINAL_ID": "t7"}, (None, None, "other", "s2")),
         }

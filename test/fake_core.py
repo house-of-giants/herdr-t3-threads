@@ -11,6 +11,7 @@ import shutil
 import signal
 import socketserver
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -58,6 +59,7 @@ class Core:
         self.path = os.path.join(self.folder, "sock")
         self.env = {"PATH": os.environ["PATH"], "HOME": folder, "HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.path}
         self.live, self.calls, self.lock, self.count = {}, [], threading.RLock(), 0
+        self.finished = []  # The addresses that stay in the list after the end, because they have no `rm`.
         self.slow = 0  # Seconds until a terminal goes away after its program ended.
         self.refused = None  # The kind of the error for each new row.
         self.remote = []  # Terminals of other machines, which herdr-core also lists.
@@ -75,6 +77,10 @@ class Core:
 
         class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             daemon_threads = True
+
+            def handle_error(self, request, client_address):
+                if not isinstance(sys.exc_info()[1], ConnectionError):  # A program can end during a call.
+                    super().handle_error(request, client_address)
 
         self.server = Server(self.path, Connection)
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
@@ -129,6 +135,8 @@ class Core:
             if self.live.get(address) is not terminal:
                 return
             del self.live[address]
+            if not terminal.facts["rm"]:
+                self.finished.append(address)
             children = [each for each, other in self.live.items() if other.facts["parent"] == address]
         for child in children:
             self.kill(child)

@@ -6,12 +6,14 @@
   not_found    There is no T3 Code database in the data directory.
   unsupported  The database does not have the tables that this file knows.
 
-An error (OSError or sqlite3.Error) means that the read failed.
+Another error means that the read failed. ERRORS in threads.py has the kinds.
 """
 import json
 import os
 import re
 import sqlite3
+import subprocess
+import time
 import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
@@ -31,7 +33,7 @@ SUBAGENTS = "orchestration_v2_projection_subagents"
 NEEDS = {
     THREADS: {"thread_id", "project_id", "title", "created_at", "archived_at", "deleted_at", "payload_json"},
     RUNS: {"thread_id", "ordinal", "status", "requested_at", "completed_at", "payload_json"},
-    ITEMS: {"thread_id", "type", "status", "payload_json"},
+    ITEMS: {"turn_item_id", "thread_id", "type", "status", "payload_json"},
     SUBAGENTS: {"thread_id", "status"},
     "projection_projects": {"project_id", "title"},
 }
@@ -72,7 +74,7 @@ where {IS_LIVE} and {indexed('settledOverride')} is not 'settled'
 order by coalesce(r.requested_at, t.created_at) desc, t.thread_id"""
 
 # A question can stay open after its run ends. Thus the status of the run is not important here.
-REQUESTS = f"""select t.thread_id, i.type, json_extract(i.payload_json, '$.startedAt')
+REQUESTS = f"""select t.thread_id, i.type, json_extract(i.payload_json, '$.startedAt'), i.turn_item_id
 from {LIVE} cross join {ITEMS} i indexed by {ITEMS}_thread_type_idx
   on i.thread_id = t.thread_id and i.type in ('user_input_request', 'approval_request', 'secret_request')
 where {IS_LIVE} and i.status not in {ENDED}"""
@@ -116,8 +118,8 @@ def read(database):
         check_schema(con)
         rows = con.execute(ROWS).fetchall()
         requests = {}
-        for thread_id, kind, asked in con.execute(REQUESTS).fetchall():
-            requests.setdefault(top_level(con, thread_id), []).append((kind, asked))
+        for thread_id, *request in con.execute(REQUESTS).fetchall():
+            requests.setdefault(top_level(con, thread_id), []).append(request)
         parents = {top_level(con, row[0]) for row in con.execute(OPEN_SUBAGENTS).fetchall()}
         for (thread_id,) in con.execute(ACTIVE_RUNS).fetchall():
             top = top_level(con, thread_id)
@@ -148,16 +150,16 @@ def status_of(run_status, has_request, is_waiting):
 def time_of(stamp):
     """Read a T3 time. Python 3.9 does not know the letter Z."""
     try:
-        time = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     except (AttributeError, ValueError):
         return None
-    return time if time.tzinfo else time.replace(tzinfo=timezone.utc)
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
 def is_after(stamp, other):
     """Tell if a time is after another time. An unknown time does not hide a thread."""
-    time, limit = time_of(stamp), time_of(other)
-    return time is None or limit is None or time > limit
+    moment, limit = time_of(stamp), time_of(other)
+    return moment is None or limit is None or moment > limit
 
 
 def is_snoozed(until, since, requests, run_status, ended, now):
@@ -165,7 +167,7 @@ def is_snoozed(until, since, requests, run_status, ended, now):
     end = time_of(until)
     if not end or end <= now:
         return False
-    if any(kind != "user_input_request" or is_after(asked, since) for kind, asked in requests):
+    if any(kind != "user_input_request" or is_after(asked, since) for kind, asked, _ in requests):
         return False
     return not (run_status == "failed" and is_after(ended, since))
 
@@ -225,7 +227,40 @@ def text_in(state, key):
     return clean(state[key]) if isinstance(state.get(key), str) else None
 
 
-def is_running(server):
+def start_in_proc(pid):
+    """Give the time when a process started, from /proc. macOS has no /proc, and that is an OSError."""
+    with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as file:
+        ticks = int(file.read().rpartition(")")[2].split()[19])
+    with open("/proc/uptime", encoding="utf-8") as file:
+        uptime = float(file.read().split()[0])
+    # The process started in this tick. Thus the latest start is the end of the tick.
+    return time.time() - uptime + (ticks + 1) / os.sysconf("SC_CLK_TCK")
+
+
+def start_in_ps(stamp):
+    """Read the start that `ps -o lstart` gives. It has full seconds, so the latest start is one second later."""
+    return time.mktime(time.strptime(stamp.strip(), "%a %b %d %H:%M:%S %Y")) + 1
+
+
+def start_of(pid):
+    """Give the time when a process started, or None."""
+    try:
+        return start_in_proc(pid)
+    except OSError:
+        said = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                              env={**os.environ, "LC_ALL": "C"}).stdout
+        return start_in_ps(said) if said.strip() else None
+
+
+def has_open(pid, path):
+    """Tell if a process has a file open. Without /proc, the answer is no."""
+    try:
+        return any(os.path.realpath(entry.path) == os.path.realpath(path) for entry in os.scandir(f"/proc/{pid}/fd"))
+    except OSError:
+        return False
+
+
+def is_running(server, database):
     """Tell if the T3 server runs."""
     if server is None:
         return False  # T3 removes the file when it stops.
@@ -234,11 +269,15 @@ def is_running(server):
         raise Unsupported("server-runtime.json has no pid")
     try:
         os.kill(pid, 0)  # Signal 0 only asks if the process is there.
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError):
         return False
     except OSError:
         pass
-    return True
+    # After a crash or a restart of the computer, the file stays, and another program can get the number.
+    # That program started after T3 wrote the file. The clock can also jump, but T3 has its database open.
+    written, started = time_of(server.get("startedAt")), start_of(pid)
+    is_newer = bool(written and started and started > written.timestamp() + 2)
+    return not is_newer or has_open(pid, database)
 
 
 def document(data, records, now):
@@ -256,7 +295,7 @@ def document(data, records, now):
     try:
         with open(os.path.join(state, "environment-id"), encoding="utf-8") as file:
             environment = file.read().strip()
-        running = is_running(server)
+        running = is_running(server, database)
         rows, requests, parents = read(database)
         if any(row[9] != "object" for row in rows):
             raise Unsupported("a thread has no lineage")
@@ -270,9 +309,10 @@ def document(data, records, now):
             continue
         if status in LEAVES_AFTER_VISIT and is_seen(ended, visited):
             continue
-        times = sorted((each for _, each in asked if time_of(each)), key=time_of)
+        times = [each for _, each, _ in asked if time_of(each)]
         threads.append({"id": thread_id, "title": clean(title) or "Untitled", "project": clean(project or "") or None,
-                        "status": status, "since": times[0] if times else ended, "asked": times,
+                        "status": status, "since": min(times, key=time_of) if times else ended,
+                        "asked": sorted(each for _, _, each in asked),
                         "record": record_of(records, thread_id)})
     return {"state": "ok", "environment": environment, "origin": text_in(known, "origin"),
             "app": os.path.exists(os.path.join(state, "desktop-host-scope")),

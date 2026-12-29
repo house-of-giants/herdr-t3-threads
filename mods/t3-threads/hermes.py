@@ -8,8 +8,9 @@ import json
 import os
 import sqlite3
 import subprocess
-import time
 import urllib.parse
+
+import reader
 
 # A branch or a reset has a parent session, but it is a different conversation.
 SAME_AGENT = """source is not 'tool' and case when json_valid(model_config) then
@@ -28,14 +29,9 @@ select id from family"""
 def latest_start(pid, stamp):
     """Give the latest time at which a process can have started. `stamp` is the start that `ps` gives."""
     try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as file:
-            ticks = int(file.read().rpartition(")")[2].split()[19])
-        with open("/proc/uptime", encoding="utf-8") as file:
-            uptime = float(file.read().split()[0])
-        # The process started in this tick. Thus the latest start is the end of the tick.
-        return time.time() - uptime + (ticks + 1) / os.sysconf("SC_CLK_TCK")
-    except OSError:  # macOS has no /proc, and its `ps` gives full seconds.
-        return time.mktime(time.strptime(stamp, "%a %b %d %H:%M:%S %Y")) + 1
+        return reader.start_in_proc(pid)
+    except OSError:
+        return reader.start_in_ps(stamp)
 
 
 def processes(pids):
@@ -45,7 +41,7 @@ def processes(pids):
     result = subprocess.run(command, capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"})
     for line in result.stdout.splitlines():
         pid, tty, stamp = line.split(None, 2)
-        found[int(pid)] = tty, latest_start(pid, stamp.strip())
+        found[int(pid)] = tty, latest_start(pid, stamp)
     return found
 
 

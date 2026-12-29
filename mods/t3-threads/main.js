@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, checking, exec, notify, props, readTextFile, run, settings, spaces, terminals, theme, window } from "herdr";
-import { OTHERS, STATUS, answerOf, groupsOf, labelOf, linkOf, messageOf, needsYou, partsOf, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "./model.js";
+import { OTHERS, STATUS, answerOf, certain, groupsOf, labelOf, linkOf, messageOf, needsYou, partsOf, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "./model.js";
 
 const MOD = "mods/t3-threads";
 const POLL = 5000;
@@ -38,6 +38,7 @@ export default class T3Threads extends View {
     this.settings = settingsOf(null).settings;
     this.settingsError = null;
     this.document = null; // The last complete answer of threads.py.
+    this.live = []; // The terminals of that answer.
     this.readAt = 0;
     this.problem = null; // Why the last read failed.
     this.width = 280;
@@ -78,12 +79,19 @@ export default class T3Threads extends View {
     // A list from the T3 Code of the old settings is not an old list. It is a wrong list.
     if (JSON.stringify(given) !== JSON.stringify(this.settings)) this.document = null;
     this.settings = given;
+    const live = terminalsOf(terminals(), agents(), given.machine);
     try {
-      const live = terminalsOf(terminals(), agents(), given.machine);
       this.document = await readThreads({ data: given.data, terminals: live }, given.machine);
+      this.live = live;
       this.readAt = Date.now();
       this.problem = null;
-    } catch (error) { this.problem = problemOf(error, given.machine); }
+    } catch (error) {
+      this.problem = problemOf(error, given.machine);
+      if (this.document?.threads) {
+        const now = terminalsOf(terminals(), agents(), given.machine);
+        this.document = { ...this.document, threads: certain(this.document.threads, this.live, now) };
+      }
+    }
   }
 
   warning() {

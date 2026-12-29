@@ -137,7 +137,7 @@ The panel starts `python3` every 5 seconds, and only while the window is visible
 Both read these files and write to none of them:
 
 - `userdata/statev2.sqlite` in the T3 Code data directory, in read-only mode. This gives thread titles, project names, statuses and times. Messages and login data are not read. While T3 Code is stopped, SQLite can create its two helper files, `-shm` and `-wal`, beside the database. T3 Code makes the same files when it runs.
-- `environment-id`, `server-runtime.json` and `desktop-host-scope` in the same directory. A link needs the first two, and the third one tells if you use the desktop app.
+- `environment-id`, `server-runtime.json` and `desktop-host-scope` in the same directory. A link needs the first two, and the third one tells if you use the desktop app. The process number in the second file tells if T3 Code runs. After a crash another program can have this number, so the program also looks at the start time of that process and at its open files.
 - The records in `~/.local/state/herdr-t3-threads`.
 - For Hermes only, `~/.hermes/terminal-sessions` and the links between sessions in `~/.hermes/state.db`. Hermes starts a new session id when it compresses a long conversation, and these links connect the two.
 
@@ -147,6 +147,7 @@ Both read these files and write to none of them:
 
 - In an agent, `hc wait --children` also counts the threads below that agent. `all` waits until none of them works, and `any` ends when one of them stops. To wait for one helper, use its name: `hc wait NAME`.
 - If you give a row its own pane with **keep**, it belongs to you. When herdr-core stops, Herdr puts a shell in that pane.
+- After you stop the program, an older herdr-core, such as 0.1.14, keeps its tab in the list of agents until you close the tab. After `kill -9`, the text of the program also stays in the tab.
 - One Herdr session shows one T3 Code.
 - Tested with Herdr 0.1.21, herdr-core 0.1.14 and 0.1.23, and T3 Code 0.1.15 and 0.1.17, on Linux. It should work on macOS, but nobody has tested it there. It does not work on Windows.
 - T3 Code's database is not a public interface. The program checks the tables on each read. If an update changes them, it says that the version is not supported.

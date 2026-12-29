@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerOf, groupsOf, labelOf, linkOf, messageOf, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "../mods/t3-threads/model.js";
+import { answerOf, certain, groupsOf, labelOf, linkOf, messageOf, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "../mods/t3-threads/model.js";
 
 const thread = (id, agent = null, status = "working") => ({ id, status, agent });
 /** Give the groups as [[key, [thread id]]]. */
@@ -22,13 +22,22 @@ test("with T3 on another machine, an agent is on that machine", () => {
 
 test("threads.py gets the terminals of the T3 machine with their addresses there", () => {
   const program = { key: "hermes", name: "Hermes" }, foreground = { pid: 7, argv: ["hermes", "x".repeat(5000)], cwd: "/private" };
-  const terminals = [{ address: "t1", created_ms: 5 }, { address: "box/t2", created_ms: 6, program, foreground, parent: "box/t4" },
-    { address: "box/t4", created_ms: 4, program: { key: "claude-code" }, foreground: { pid: 8, argv: ["claude", "secret"] }, parent: "vps/t1" }];
+  const terminals = [{ address: "t1", state: "live", created_ms: 5 }, { address: "box/t2", state: "live", created_ms: 6, program, foreground, parent: "box/t4" },
+    { address: "box/t4", state: "live", created_ms: 4, program: { key: "claude-code" }, foreground: { pid: 8, argv: ["claude", "secret"] }, parent: "vps/t1" },
+    { address: "box/t5", state: "finished", created_ms: 3, parent: "box/t4" }];
   const agents = [{ address: "box/t4" }, { address: "t2" }];
   assert.deepEqual(terminalsOf(terminals, agents, "box"), [
     { address: "t2", agent: "hermes", pid: 7, argv: ["hermes", ""], created: 6, parent: "t4", listed: false },
     { address: "t4", agent: "claude-code", pid: 8, argv: [], created: 4, parent: null, listed: true }], "only Hermes needs its arguments");
   assert.deepEqual(terminalsOf(terminals, agents, null).map(each => [each.address, each.listed]), [["t1", false]]);
+});
+
+test("after a failed read, a thread stays only with the program that had it", () => {
+  const terminal = (address, agent, pid, created = 5) => ({ address, agent, pid, created });
+  const before = [terminal("t1", "hermes", 7), terminal("t2", "hermes", 8), terminal("t3", "codex", 9), terminal("t4", "codex", 10)];
+  const now = [terminal("t1", "hermes", 7), terminal("t2", "codex", 8), terminal("t3", "codex", 11)];
+  const threads = ["t1", "t2", "t3", "t4", null].map((agent, index) => thread(`${index}`, agent));
+  assert.deepEqual(certain(threads, before, now).map(each => each.agent), ["t1", null, null, null, null]);
 });
 
 test("a thread that needs you is first in its group, and a fold does not hide it", () => {

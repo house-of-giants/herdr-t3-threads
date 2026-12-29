@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import termios
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -23,7 +24,7 @@ PROGRAM = f"import sys; sys.path.insert(0, {MOD!r}); import sidebar; sidebar.POL
 
 
 def thread(title="Title", project="shop", **more):
-    return {"id": "a", "title": title, "project": project, "status": "done", "since": None, "agent": None, **more}
+    return {"id": "a", "title": title, "project": project, "status": "done", "since": None, "agent": None, "asked": [], **more}
 
 
 class Name(unittest.TestCase):
@@ -158,6 +159,7 @@ class Rows(SidebarTest):
         self.t3.con.execute("update orchestration_v2_projection_threads set archived_at = 'x'")
         self.t3.con.commit()
         self.until({}, self.rows)
+        self.assertEqual(self.core.finished, [], "herdr-core does not keep a row that ended")
 
     def test_the_preview_has_the_title_the_status_the_age_the_project_and_the_link(self):
         self.t3.thread("a:1", "failed", title="Fix \x1b]0;owned\x07the 合計", project="shop")
@@ -168,6 +170,23 @@ class Rows(SidebarTest):
         self.assertRegex("\n".join(lines[2:5]), r"^Status   Failed\nFor      \d+ days\nProject  Storefront$")
         self.assertIn(b"\x1b]8;;https://t3.example.com/env-1/a%3A1\x1b\\", self.row("a:1").output)
         self.assertNotIn(b"owned", self.row("a:1").output)
+
+    def test_the_preview_has_the_full_title_also_when_it_is_long(self):
+        title = "🎉 Long title " * 300
+        self.t3.thread("a", "running", title=title)
+        self.start()
+        self.until(True, lambda: "a" in self.rows() and "Open in" in self.row("a").page())
+        self.assertEqual(self.row("a").page().splitlines()[0], title.strip())
+
+    def test_keys_that_the_person_holds_in_a_preview_do_not_stop_the_updates(self):
+        own = sidebar.Sidebar(None, "t1", self.home)
+        self.addCleanup(own.focus.close)
+        with open("/dev/zero", "rb") as keys:  # There is always one more key to read.
+            os.dup2(keys.fileno(), own.focus.end)
+        waiting = threading.Thread(target=own.wait, args=(0.1,), daemon=True)
+        waiting.start()
+        waiting.join(2)
+        self.assertFalse(waiting.is_alive())
 
     def test_a_row_prints_its_page_again_when_the_person_opens_it(self):
         self.t3.thread("a", "running")
@@ -272,8 +291,10 @@ class Moves(SidebarTest):
         self.until({}, self.rows)
         self.reads(6)
         self.assertEqual(self.rows(), {})
+        # The person answers the question in T3. At the same time, a subagent asks another one.
+        self.t3.con.execute("update orchestration_v2_projection_turn_items set status = 'completed'")
         self.t3.subagent("child", "a", "running")
-        self.t3.request("child", "approval_request", minute=2)
+        self.t3.request("child", "approval_request", minute=1)
         self.until("blocked", lambda: self.rows().get("a", (None,) * 3)[2])
 
     def test_a_row_that_ends_with_its_agent_is_not_a_row_that_the_person_closed(self):
@@ -302,6 +323,22 @@ class Moves(SidebarTest):
         self.until({"a": ("fix-it-2", tab, "working")}, self.rows)
 
 
+    def test_an_agent_can_close_while_the_program_waits_for_the_end_of_a_row(self):
+        tab, agent, title = self.core.agent("t3"), self.core.agent(), lambda each: each["title"]
+        own = sidebar.Sidebar(sidebar.Core(self.core.path), tab, self.home)
+        self.addCleanup(own.focus.close)
+        self.addCleanup(own.clear)
+        below, other = thread("Fix it", id="a", agent=agent), thread("Look at it", id="b")
+        terminals = own.core.terminals
+        own.update([below, other], terminals(), title)
+        self.assertEqual({each: row[1] for each, row in self.rows().items()}, {"a": agent, "b": tab})
+        # herdr-core removes an agent from the list a moment before the rows below it.
+        own.core.terminals = lambda: {each: facts for each, facts in terminals().items() if each != agent}
+        own.update([below], terminals(), title)
+        own.update([{**below, "agent": None}], own.core.terminals(), title)
+        self.assertEqual({each: row[1] for each, row in self.rows().items()}, {"a": tab})
+
+
 class Ends(SidebarTest):
     def setUp(self):
         super().setUp()
@@ -326,6 +363,8 @@ class Ends(SidebarTest):
                 self.assertIn(self.agent, self.core.live)
                 self.start()  # The lock is free, and the names too.
                 self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working")}, self.rows)
+                names = os.listdir(os.path.join(self.home, ".local/state/herdr-t3-threads/sidebar-test"))
+                self.assertEqual(sorted(name.partition("-")[0] for name in names), ["lock", "pipes"], "old pipes stay")
 
     def test_a_row_ends_if_the_program_ended_before_the_row_opened_its_pipe(self):
         folder = os.path.join(self.home, "pipes")
@@ -372,6 +411,81 @@ class Ends(SidebarTest):
         self.until({}, self.rows)
         self.assertIn(b"Start it again", old.output)
         self.assertNotIn(b"Traceback", old.output)
+
+    def test_a_second_program_after_a_removed_folder_waits_and_keeps_its_own_pipes(self):
+        old, folder = self.core.live[self.tab].program, os.path.join(self.home, ".local/state/herdr-t3-threads")
+        os.kill(old.pid, signal.SIGSTOP)  # The old program notices the loss only after the start of the new one.
+        shutil.rmtree(folder)
+        self.start()
+        self.record("a", self.agent)
+        self.until(1, lambda: sum(names != [] for path, _, names in os.walk(folder) if "pipes-" in path))
+        os.kill(old.pid, signal.SIGCONT)
+        end = time.monotonic() + 1
+        while time.monotonic() < end:  # `rows` fails if a thread has two rows at any time.
+            self.rows()
+        self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working")}, self.rows)
+        self.t3.thread("c", "running")
+        self.until("working", lambda: self.rows().get("c", (None,) * 3)[2])
+        os.write(self.row("c").master, b"\x1b[I")
+        self.until(2, lambda: self.row("c").output.count(b"t3code://threads/env-1/c"))
+
+    def test_a_start_directly_after_kill_9_never_gives_two_rows(self):
+        self.core.slow = 0.6
+        old = self.core.live[self.tab].program
+        os.kill(old.pid, signal.SIGKILL)
+        old.wait(5)
+        self.start()
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            self.rows()
+        self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working")}, self.rows)
+
+    def test_after_the_end_the_tab_does_not_look_like_a_list_that_runs(self):
+        self.core.kill(self.tab, signal.SIGINT)
+        self.until({}, self.rows)
+        command = shlex.join([sys.executable, "-c", PROGRAM])
+        self.tab = self.core.run(["sh", "-c", f"trap : INT; {command}; sleep 60"], labels={"herdr.tab": "z"}).facts["address"]
+        self.t3.write("server-runtime.json", "{}")  # The tab shows an error.
+        self.until("error", lambda: self.title()[1])
+        os.write(self.core.live[self.tab].master, b"\x03")
+        self.until((("", "idle"), ""), lambda: (self.title(), self.core.live[self.tab].page()))
+
+    def test_a_pid_that_another_program_has_now_is_a_stop_of_t3(self):
+        self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid(), "startedAt": "2026-06-01T10:00:00.000Z"}))
+        self.reads()
+        self.assertEqual(sorted(self.rows()), ["a", "b"], "this process has the database open, so it is T3")
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.t3.write("server-runtime.json", json.dumps({"pid": other.pid, "startedAt": "2026-06-01T10:00:00.000Z"}))
+        self.until(({}, ("T3 Code is not running", "done")), lambda: (self.rows(), self.title()))
+
+    def test_while_t3_cannot_be_read_a_row_does_not_stay_below_another_agent(self):
+        self.core.slow = 0
+        report = "\\033]7501;state=idle:app=codex\\033\\\\"
+
+        def report_codex():
+            self.core.live[self.agent].output += b"\x1b]7501;state=idle:app=codex\x1b\\"
+
+        def start_codex_again():
+            with self.core.lock:  # The program never sees this terminal without an agent.
+                self.core.replace(self.agent, ["sh", "-c", f"printf '{report}'; exec sleep 60"])
+                self.until(True, lambda: b"codex" in self.core.live[self.agent].output)
+
+        changes = {
+            "another agent in the same process": report_codex,
+            "the same agent in a new process": start_codex_again,
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
+                parents = {"a": self.agent, "b": self.tab}
+                self.until(parents, lambda: {each: row[1] for each, row in self.rows().items()})
+                self.t3.write("server-runtime.json", "{")
+                self.reads()
+                self.assertEqual({each: row[1] for each, row in self.rows().items()}, parents)
+                change()
+                self.until(["b"], lambda: list(self.rows()), seconds=0.3)
 
     def test_a_damaged_state_file_of_t3_does_not_leave_old_rows(self):
         self.t3.write("server-runtime.json", "{")
