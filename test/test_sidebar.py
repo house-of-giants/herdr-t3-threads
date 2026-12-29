@@ -331,11 +331,13 @@ class Rows(SidebarTest):
             with self.subTest(exists):
                 if exists:
                     with open(small, "w", encoding="utf-8") as file:
-                        file.write('#!/bin/sh\nexec cat "$@"\n')
+                        file.write('#!/bin/sh\necho used >> "$HOME/used"\nexec cat "$@"\n')
                     os.chmod(small, 0o755)
                 self.program = self.end_later(self.command("run", PATH=f"{self.home}:{self.tools('sh', 'cat', 'ps')}"))
                 self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
                 self.assertEqual(self.row("a").facts["argv"][-1], program)
+                if exists:  # The row has two of them.
+                    self.until("used\nused\n", lambda: open(os.path.join(self.home, "used"), encoding="utf-8").read())
                 self.program.kill()
                 self.until({}, self.rows)
 
@@ -819,6 +821,21 @@ class Background(BackgroundTest):
         self.start_program()
         self.until(["a"], lambda: list(self.rows()))
 
+    def test_the_program_also_finds_an_earlier_version_with_another_lock(self):
+        """The first version named its folder after HC_SESSION, which can be different from the name of the socket."""
+        old = self.core.run(["sh", "-c", "sleep 60", "sidebar.py"], labels={"herdr.tab": "x"}).facts["address"]
+        folder = os.path.join(os.path.dirname(self.folder), "sidebar-custom")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock.write(old)
+            lock.flush()
+            self.start_program(code=self.times(ENDING=0.1))
+            self.until(True, lambda: self.said("status")[1].startswith("An earlier version still runs"))
+            self.assertIn(f"hc kill {old}", self.said("status")[1])
+            self.assertEqual(self.rows(), {})
+        self.until(["a"], lambda: list(self.rows()))
+
     def test_an_error_that_ends_the_program_is_in_the_status(self):
         self.start_program(code=PROGRAM.replace("sys.exit(", "sidebar.preview = None; sys.exit("))
         self.assertEqual(self.program.wait(5), 1)
@@ -962,6 +979,16 @@ class Limits(BackgroundTest):
         self.until({}, self.rows)
         self.assertLess(time.monotonic() - begin, 2.5)
 
+    def test_a_row_does_not_stay_below_another_agent_while_t3_gives_no_answer(self):
+        mark = os.path.join(self.home, "slow")
+        slow = ("import os, time; read = sidebar.threads.read; "
+                f"sidebar.threads.read = lambda *given: (os.path.exists({mark!r}) and time.sleep(6)) or read(*given); ")
+        self.start_program(code=self.times(slow, OLD=30))
+        self.started("a")
+        open(mark, "w").close()
+        self.core.live[self.agent].output += b"\x1b]7501;state=idle:app=codex\x1b\\"
+        self.until({}, self.rows, seconds=2.5)
+
     def test_new_rows_without_an_answer_do_not_keep_an_old_row(self):
         self.start_program(code=self.times(POLL=0.2, OLD=30, ANSWER=0.4))
         self.started("a")
@@ -986,6 +1013,7 @@ class Limits(BackgroundTest):
         self.until("T3 threads", lambda: now().get("title"))
         begin = now()["since"]
         self.until("A thread has no row", lambda: now().get("title"))
+        self.assertIn("1 of them has no agent in Herdr.", self.said("status")[1])
         self.assertGreater(now()["since"] - begin, 1.7)
         self.assertLess(now()["since"] - begin, 2.8)
 
@@ -1133,6 +1161,19 @@ echo "$*" >> {shlex.quote(self.calls)}
             file.write('#!/bin/sh\n[ "$2" != enable ] || { echo "no such unit" >&2; exit 1; }\n')
         code, said = self.tool("setup")
         self.assertEqual((code, "failed: no such unit" in said, os.path.exists(self.unit)), (1, True, False))
+
+    def test_a_second_setup_that_fails_keeps_the_first(self):
+        self.tool("setup", "--url", "https://old.example.com")
+        for word in ("daemon-reload", "enable"):
+            with self.subTest(word):
+                with open(os.path.join(self.units, "systemctl"), "w", encoding="utf-8") as file:
+                    file.write(f'#!/bin/sh\n[ "$2" != {word} ] || exit 1\n')
+                self.assertEqual(self.tool("setup", "--url", "https://new.example.com")[0], 1)
+                with open(self.unit, encoding="utf-8") as file:
+                    self.assertIn("https://old.example.com", file.read())
+        os.unlink(self.unit)
+        self.assertEqual(self.tool("setup")[0], 1)
+        self.assertFalse(os.path.exists(self.unit))
 
     def test_a_computer_without_systemd_gets_no_file(self):
         code, said = self.tool("setup", PATH=os.path.join(self.home, "empty"))

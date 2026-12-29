@@ -24,6 +24,7 @@ in each row sends the focus reports of the terminal back, and the rows then prin
 """
 import argparse
 import fcntl
+import glob
 import json
 import os
 import re
@@ -325,12 +326,10 @@ class Sidebar:
         row = self.ending[thread_id] = self.rows.pop(thread_id)
         row.pipe.close()
 
-    def end_uncertain(self, terminals):
-        """After a failed read, end each row whose agent has another program in its terminal now."""
-        for thread_id, row in list(self.rows.items()):
-            parent = terminals.get(row.parent)
-            if parent and agent_in(parent) != row.agent:
-                self.end(thread_id)
+    def uncertain(self, terminals):
+        """Give the threads whose agent has another program in its terminal now. After a failed read, their rows must end."""
+        return [thread_id for thread_id, row in self.rows.items()
+                if row.parent in terminals and agent_in(terminals[row.parent]) != row.agent]
 
     def parent_of(self, thread):
         """Give the terminal for the row of a thread, or None. Herdr shows a row only below an agent that has a tab."""
@@ -571,13 +570,26 @@ def current(folder):
             text = f"It starts again in a few seconds. If not, this says why: systemctl --user status {service.NAME}"
         now = {"state": "error", "title": "The program does not run", "text": text}
     elif re.fullmatch(r"t[0-9][0-9a-z]*", owner):  # The first version ran in a tab, and wrote the address of its terminal.
-        now = {"state": "error", "title": "An earlier version still runs", "text":
-               f"It is in terminal {owner}. End it with: hc kill {owner}. A few seconds later, this version starts by itself."}
+        now = dict(zip(("state", "title", "text"), earlier_version(owner)))
     return now, saved.get("problem")
 
 
-def wait_for_old_rows(core, status, lock):
-    """Wait until herdr-core has no row of an earlier program, because a thread must not have two rows.
+def earlier_version(address):
+    return "error", "An earlier version still runs", (f"It is in terminal {address}. End it with this command in the same Herdr:"
+                                                       f" hc kill {address}. A few seconds later, the service starts this version.")
+
+
+def earlier_in(terminals, folder):
+    """Give the terminal of a first version for this herdr-core, or None. The name of its folder can be different."""
+    for path in glob.glob(os.path.join(glob.escape(os.path.dirname(folder)), "sidebar-*", "lock")):
+        terminal = terminals.get(owner_of(path))
+        if terminal and any(word.endswith("sidebar.py") for word in described(terminal)["argv"]):
+            return terminal["address"]
+    return None
+
+
+def wait_for_old_rows(core, status, lock, folder):
+    """Wait until herdr-core has no earlier program and no row of one, because a thread must not have two rows.
 
     They normally end in less than a second. If something removed the folder of that program, it ends after its next read.
     """
@@ -585,12 +597,16 @@ def wait_for_old_rows(core, status, lock):
     while True:
         lock.check()
         try:
-            if not any(map(thread_of, core.terminals().values())):
+            terminals = core.terminals()
+            earlier = earlier_in(terminals, folder)
+            if not earlier and not any(map(thread_of, terminals.values())):
                 return
         except (CoreError, OSError) as error:
             problem = failure_of(error)
         else:
             problem = "idle", "Waiting for old rows", "Herdr still has rows of an earlier program."
+            if earlier:
+                problem = earlier_version(earlier)
         is_long = time.monotonic() - start > 2 * ENDING
         if is_long:
             status.show(*problem)
@@ -637,6 +653,8 @@ def run(core, sidebar, status, options, folder, lock):
     good = full = time.monotonic()  # The times of the last good read of T3 Code, and of the last time that no row was missing.
     failure, reads = None, Reads(options.data)  # `failure` is the reason why the last read or the last start had no answer.
 
+    hint = ""  # What the last good read says about the threads without an agent.
+
     def left():
         """Give the seconds until the next of the two limits. The program must not wait longer for something else."""
         now = time.monotonic()
@@ -651,7 +669,7 @@ def run(core, sidebar, status, options, folder, lock):
             full = now
             status.show(*failure)
         elif (failure or sidebar.missing) and now - full >= OLD:
-            status.show(*(failure or ("error", "A thread has no row", f"Herdr cannot show each active thread: {sidebar.missing}.")))
+            status.show(*(failure or ("error", "A thread has no row", f"Herdr cannot show each active thread: {sidebar.missing}.", hint)))
         else:
             return False
         return True
@@ -666,7 +684,9 @@ def run(core, sidebar, status, options, folder, lock):
         try:
             terminals = core.terminals()
             sidebar.notice_ends(terminals)
-            document = reads.read([described(each) for each in terminals.values()], core.until)
+            # A normal read is much faster than one second. Without it, a row must not stay below another agent.
+            until = min(core.until, time.monotonic() + 1) if sidebar.uncertain(terminals) else core.until
+            document = reads.read([described(each) for each in terminals.values()], until)
             active, problem, good = document.get("threads", []), problem_of(document), time.monotonic()
             if problem:
                 sidebar.clear()
@@ -678,14 +698,15 @@ def run(core, sidebar, status, options, folder, lock):
                 sidebar.add(active, terminals, show)
         except (CoreError, *threads.ERRORS) as error:
             failure = failure_of(error)
-            sidebar.end_uncertain(terminals)
+            for thread_id in sidebar.uncertain(terminals):
+                sidebar.end(thread_id)
             show_problem()
         else:
-            failure = None
+            failure, hint = None, hint_of(active, sidebar.tab)
             if not sidebar.missing:
                 full = time.monotonic()
             if not show_problem():
-                status.show(*(problem or ("idle", "T3 threads", summary_of(active), hint_of(active, sidebar.tab))))
+                status.show(*(problem or ("idle", "T3 threads", summary_of(active), hint)))
         sidebar.wait(min(POLL, left()))
 
 
@@ -702,7 +723,7 @@ def serve(options, folder):
     sidebar = Sidebar(core, pipes)
     try:
         with Keys():
-            wait_for_old_rows(core, status, lock)
+            wait_for_old_rows(core, status, lock, folder)
             run(core, sidebar, status, options, folder, lock)
     except Exception as error:
         status.show("error", "The program had an error and ended", f"{type(error).__name__}: {reader.clean(str(error))}")

@@ -64,6 +64,11 @@ def systemctl(*words):
         sys.exit(f"`systemctl --user {' '.join(words)}` failed: {result.stderr.strip()}")
 
 
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(text)
+
+
 def setup(command):
     """Write the unit file, and start the service. A second time, this replaces the file and the program."""
     if not shutil.which("systemctl"):
@@ -72,15 +77,24 @@ def setup(command):
     systemctl("list-units", NAME)  # Without a systemd that answers, this is an error, and there is no file to remove.
     path = unit_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as file:
-        file.write(unit(command, os.environ))
-    print(f"Wrote {path}")
-    systemctl("daemon-reload")
     try:
+        with open(path, encoding="utf-8") as file:
+            old = file.read()
+    except FileNotFoundError:
+        old = None
+    write(path, unit(command, os.environ))
+    try:
+        systemctl("daemon-reload")
         systemctl("enable", NAME)
     except SystemExit:
-        os.unlink(path)  # systemd looks in another folder, for example because only this shell has XDG_CONFIG_HOME.
+        # systemd can look in another folder, for example because only this shell has XDG_CONFIG_HOME.
+        # An earlier service continues, and `remove` needs its file.
+        if old is None:
+            os.unlink(path)
+        else:
+            write(path, old)
         raise
+    print(f"Wrote {path}")
     systemctl("restart", NAME)
 
 
