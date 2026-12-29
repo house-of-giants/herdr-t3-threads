@@ -50,6 +50,10 @@ def source(options, environment):
     return None
 
 
+def path_of(folder, thread_id):
+    return os.path.join(folder, urllib.parse.quote(thread_id, safe="") + ".json")
+
+
 def write(folder, thread_id, record):
     """Write the record in one step. A reader sees the old file or the new file, not a part of a file."""
     os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -57,7 +61,7 @@ def write(folder, thread_id, record):
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as file:
             json.dump(record, file)
-        os.replace(temporary, os.path.join(folder, urllib.parse.quote(thread_id, safe="") + ".json"))
+        os.replace(temporary, path_of(folder, thread_id))
     except BaseException:
         os.unlink(temporary)
         raise

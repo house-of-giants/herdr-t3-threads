@@ -15,6 +15,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from fake_core import Core
+from t3_data import at
 from test_reader import MOD, ReaderTest
 
 sys.path.insert(0, MOD)
@@ -169,7 +170,6 @@ class SidebarTest(ReaderTest):
         self.reads()
 
     def set_run(self, thread_id, status, minute=30):
-        from t3_data import at
         self.t3.con.execute("update orchestration_v2_projection_runs set status = ?, completed_at = ? where thread_id = ?",
                             (status, at(minute), thread_id))
         self.t3.con.commit()
@@ -349,6 +349,75 @@ class Rows(SidebarTest):
             if not os.path.exists(os.path.join(folder, name)):
                 os.symlink(shutil.which(name), os.path.join(folder, name))
         return folder
+
+
+class Detection(SidebarTest):
+    """Nobody ran record.py. The agents are Claude Code sessions with a log in the home of the test."""
+
+    THREAD = "mcp:11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+    def setUp(self):
+        super().setUp()
+        self.t3.thread(self.THREAD, "running", title="Fix it")
+        self.found = os.path.join(self.home, ".local/state/herdr-t3-threads/found")
+
+    def write(self, path, *rows):
+        path = os.path.join(self.home, ".claude", path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".new", "w", encoding="utf-8") as file:
+            file.writelines(json.dumps(row) + "\n" for row in rows)
+        os.replace(path + ".new", path)
+
+    def claude(self, session, command="t3 thread start . hi", output=THREAD):
+        """Start an agent with a session, and with one call in its log at the time when T3 made the thread."""
+        address = self.core.agent("claude-code")
+        pid = self.core.live[address].program.pid
+        self.until("claude-code", lambda: (self.terminal(address)["status"] or {}).get("app"))
+        row = lambda kind, block: {"type": kind, "sessionId": session, "timestamp": at(0), "message": {"content": [block]}}
+        self.write(f"projects/-work/{session}.jsonl",
+                   row("assistant", {"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": command}}),
+                   row("user", {"type": "tool_result", "tool_use_id": "c1", "content": output}))
+        self.write(f"sessions/{pid}.json", {"pid": pid, "sessionId": session, "updatedAt": (time.time() + 1) * 1000})
+        return address
+
+    def terminal(self, address):
+        return next(each for each in self.terminals() if each["address"] == address)
+
+    def parents(self):
+        return [row[1] for row in self.rows().values()]
+
+    def test_a_thread_shows_below_the_agent_that_started_it_and_not_below_one_that_listed_it(self):
+        self.claude("s1", "t3 thread list")
+        agent = self.claude("s2")
+        self.start_program()
+        self.until([agent], self.parents)
+
+    def test_the_thread_moves_with_a_resume_and_leaves_when_another_agent_takes_the_terminal(self):
+        first = self.claude("s1")
+        self.start_program()
+        self.until([first], self.parents)
+        self.core.replace(first, self.core.agent_argv("claude-code"))
+        self.until([], self.parents)
+        second = self.claude("s1", "true", "")  # The log of the session is not important any more.
+        self.until([second], self.parents)
+
+    def test_a_record_comes_before_the_log(self):
+        self.claude("s1")
+        other = self.core.agent()
+        self.record(self.THREAD, other)
+        self.start_program()
+        self.until([other], self.parents)
+
+    def test_with_no_detect_the_program_reads_no_log_and_removes_what_it_found(self):
+        agent = self.claude("s1")
+        self.start_program()
+        self.until([agent], self.parents)
+        self.assertEqual(len(os.listdir(self.found)), 1)
+        self.program.terminate()
+        self.program.wait()
+        self.program = self.end_later(self.command("run", "--no-detect"))
+        self.until("1 active thread.", lambda: self.said("status")[1].split("\n")[1])
+        self.assertEqual((self.parents(), os.path.exists(self.found)), ([], False))
 
 
 class Moves(SidebarTest):
@@ -701,6 +770,7 @@ class Ends(SidebarTest):
 class Ownership(SidebarTest):
     def test_the_program_only_lists_terminals_and_starts_its_own(self):
         agent = self.core.agent()
+        self.until("idle", lambda: (self.core.live[agent].shown()["status"] or {}).get("state"))
         self.t3.thread("a", "running", title="Fix it")
         self.record("a", agent)
         # A terminal of the person can have the label and the name that a row would have.
@@ -1080,7 +1150,7 @@ echo "$*" >> {shlex.quote(self.calls)}
     def test_setup_makes_a_service_that_needs_nothing_from_the_person(self):
         data = os.path.join(self.home, "my  $t3 100% \"x\" 'y' \\z")
         os.symlink(os.path.dirname(self.t3.state), data)
-        for given, more in ((["--data", data], {}), ([], {"T3CODE_HOME": data})):
+        for given, more, last in ((["--data", data], {}, []), (["--no-detect"], {"T3CODE_HOME": data}, ["--no-detect"])):
             with self.subTest(given):
                 url = "https://t3.example.com/a%20b$c"
                 code, said = self.tool("setup", *given, "--url", url, HERMES_HOME="/a  $b 100% c", **more)
@@ -1092,7 +1162,7 @@ echo "$*" >> {shlex.quote(self.calls)}
                 self.assertEqual(code, 1, "the false systemd started nothing, and the command says so")
                 self.assertIn("The program does not run", said)
                 command, env = self.service()
-                self.assertEqual(command[-7:], [sys.executable, os.path.join(MOD, "sidebar.py"), "run", "--data", data, "--url", url])
+                self.assertEqual(command[4:], [sys.executable, os.path.join(MOD, "sidebar.py"), "run", "--data", data, "--url", url, *last])
                 self.assertEqual(env, {"HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.core.path, "HERMES_HOME": "/a  $b 100% c"})
                 self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
                 self.assertIn(b"\x1b]8;;https://t3.example.com/a%20b$c/env-1/a\x1b\\", self.row("a").output)

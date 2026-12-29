@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -51,8 +52,9 @@ class Agent(unittest.TestCase):
 class Program(ReaderTest):
     def record(self, thread_id, record):
         folder = os.path.join(self.home, ".local/state/herdr-t3-threads")
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, thread_id + ".json"), "w") as file:
+        path = os.path.join(folder, thread_id + ".json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as file:
             json.dump(record, file)
 
     def test_the_program_joins_the_threads_the_records_and_the_sessions(self):
@@ -70,6 +72,39 @@ class Program(ReaderTest):
                      {**terminal("t3", True), "agent": "hermes", "pid": None, "argv": []}]
         rows = {row["id"]: row["agent"] for row in self.read(terminals=terminals)["threads"]}
         self.assertEqual(rows, {"none": None, "terminal": "t2", "session": "t1", "wrong": None})
+
+    def test_the_program_uses_a_found_agent_only_if_there_is_no_record(self):
+        for thread_id in ("found", "both"):
+            self.t3.thread(thread_id, "running")
+            self.record(f"found/{thread_id}", {"agent": "hermes", "session": "s1"})
+        self.record("both", {"terminal": "t2", "created": 500})
+        process = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        terminals = [{**terminal("t1", True), "agent": "hermes", "pid": process.pid, "argv": ["hermes", "--resume", "s1"]},
+                     {**terminal("t2", True), "agent": None, "pid": None}]
+        rows = self.read(terminals=terminals)["threads"]
+        self.assertEqual({row["id"]: row["agent"] for row in rows}, {"found": "t1", "both": "t2"})
+        self.assertEqual({key for row in rows for key in row} & {"record", "found", "created"}, set(), "the panel gets no session")
+
+    def test_a_record_can_have_the_name_that_the_herdr_app_has_for_an_agent(self):
+        self.assertEqual(threads.agent_of({"agent": "claude", "session": "s1"}, {"t1": terminal("t1", True)}, {"claude-code": {"t1": ["s1"]}}), "t1")
+
+    def test_the_sources_that_the_panel_sends_are_a_complete_program(self):
+        with open(os.path.join(MOD, "main.js"), encoding="utf-8") as file:
+            text = file.read()
+        names = json.loads(re.search(r"const SOURCES = (\[.*\]);", text)[1])
+        run = re.search(r"const RUN = `(.*?)`;", text, re.DOTALL)[1]
+        self.t3.thread("a", "running")
+        given = {"sources": [[name, open_text(name)] for name in names], "input": {"terminals": []}}
+        result = subprocess.run([sys.executable, "-I", "-c", run, json.dumps(given)], capture_output=True, text=True,
+                                env={"HOME": self.home, "PATH": os.environ["PATH"]}, cwd=self.home)
+        self.assertEqual([row["id"] for row in json.loads(result.stdout or result.stderr)["threads"]], ["a"])
+
+
+def open_text(name):
+    with open(os.path.join(MOD, name), encoding="utf-8") as file:
+        return file.read()
 
 
 if __name__ == "__main__":

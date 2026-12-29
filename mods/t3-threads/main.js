@@ -11,7 +11,7 @@ const NARROW = 210; // Below this width at a zoom of 1, a row has no status word
 const file = name => readTextFile(`${appHome()}/${MOD}/${name}`);
 
 // Each file is a module for the files after it. The last one is the program.
-const SOURCES = ["reader.py", "hermes.py", "threads.py"];
+const SOURCES = ["reader.py", "logs.py", "claude.py", "codex.py", "hermes.py", "pi.py", "threads.py"];
 const RUN = `import json, sys, types
 given = json.loads("".join(sys.argv[1:]))
 for name, source in given["sources"]:

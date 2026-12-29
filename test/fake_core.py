@@ -55,7 +55,7 @@ class Terminal:
 
     def shown(self):
         """Give the facts in the form of herdr-core. The status comes from the output (OSC 7501)."""
-        reports = re.findall(rb"\x1b\]7501;state=(\w+):app=(\w+)\x1b\\", self.output)
+        reports = re.findall(rb"\x1b\]7501;state=(\w+):app=([\w-]+)\x1b\\", self.output)
         titles = re.findall(rb"\x1b\]0;(.*?)\x07", self.output)
         return {**self.facts, "pid": self.program.pid, "title": titles[-1].decode() if titles else "",
                 "status": {"state": reports[-1][0].decode(), "app": reports[-1][1].decode()} if reports else None,
@@ -217,10 +217,14 @@ class Core:
         except ProcessLookupError:
             pass  # It ended a moment ago.
 
+    @staticmethod
+    def agent_argv(app):
+        """Give a program that reports a status, as an agent does."""
+        return ["sh", "-c", f"printf '\\033]7501;state=idle:app={app}\\033\\\\'; exec sleep 60"]
+
     def agent(self, app="claude", **facts):
         """Start a program that reports a status in a tab, as an agent does."""
-        code = f"printf '\\033]7501;state=idle:app={app}\\033\\\\'; exec sleep 60"
-        return self.run(["sh", "-c", code], labels={"herdr.tab": app}, **facts).facts["address"]
+        return self.run(self.agent_argv(app), labels={"herdr.tab": app}, **facts).facts["address"]
 
     def close(self):
         for address in list(self.live):

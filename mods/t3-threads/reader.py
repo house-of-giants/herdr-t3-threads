@@ -19,6 +19,7 @@ import urllib.parse
 from datetime import datetime, timezone
 
 RECORDS = "~/.local/state/herdr-t3-threads"  # record.py writes here.
+FOUND = "found"  # finder.py writes in this folder of RECORDS.
 PROC = "/proc"  # Linux only.
 
 ACTIVE = ("queued", "preparing", "starting", "running", "waiting")
@@ -63,7 +64,7 @@ WATCHES = """exists (select 1 from json_each(t.payload_json, '$.pullRequests')
 
 ROWS = f"""select t.thread_id, t.title, p.title, r.status, coalesce(r.completed_at, r.requested_at),
   json_extract(t.payload_json, '$.lastVisitedAt'), {indexed('snoozedUntil')},
-  json_extract(t.payload_json, '$.snoozedAt'), {WATCHES}, json_type(t.payload_json, '$.lineage')
+  json_extract(t.payload_json, '$.snoozedAt'), {WATCHES}, json_type(t.payload_json, '$.lineage'), t.created_at
 from {LIVE}
 left join projection_projects p on p.project_id = t.project_id
 left join {RUNS} r on r.rowid = ({NEWEST_RUN})
@@ -314,7 +315,7 @@ def document(data, records, now):
     except Unsupported as error:
         return {"state": "unsupported", "reason": clean(str(error)), "version": text_in(known, "serverVersion")}
     threads = []
-    for thread_id, title, project, run_status, ended, visited, until, since, watches, _ in rows:
+    for thread_id, title, project, run_status, ended, visited, until, since, watches, _, created in rows:
         asked = requests.get(thread_id, [])
         status = status_of(run_status, asked, watches or thread_id in parents)
         if is_snoozed(until, since, asked, run_status, ended, now):
@@ -325,7 +326,8 @@ def document(data, records, now):
         threads.append({"id": thread_id, "title": clean(title) or "Untitled", "project": clean(project or "") or None,
                         "status": status, "since": min(times, key=time_of) if times else ended,
                         "asked": sorted(each for _, _, each in asked),
-                        "record": record_of(records, thread_id)})
+                        "created": created, "record": record_of(records, thread_id),
+                        "found": record_of(os.path.join(records, FOUND), thread_id)})
     return {"state": "ok", "environment": environment, "origin": text_in(known, "origin"),
             "app": os.path.exists(os.path.join(state, "desktop-host-scope")),
             "running": running, "threads": threads}

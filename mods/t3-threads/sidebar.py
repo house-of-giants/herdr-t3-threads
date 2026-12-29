@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Show the active T3 Code threads in Herdr's list of agents.
 
-usage: sidebar.py setup [--data DIRECTORY] [--url ADDRESS]
+usage: sidebar.py setup [--data DIRECTORY] [--url ADDRESS] [--no-detect]
        sidebar.py status | tab | remove
-       sidebar.py run [--data DIRECTORY] [--url ADDRESS]
+       sidebar.py run [--data DIRECTORY] [--url ADDRESS] [--no-detect]
 
   setup   start the program in the background, now and after each login
   status  say what the program does now, and its last problem
@@ -42,6 +42,7 @@ import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
 
+import finder
 import reader
 import service
 import threads
@@ -625,8 +626,8 @@ def failure_of(error):
 class Reads:
     """Read T3 Code in a second thread, because a slow disk or a locked database must not keep old rows on the screen."""
 
-    def __init__(self, data):
-        self.data, self.worker = data, None
+    def __init__(self, data, finder):
+        self.data, self.finder, self.worker = data, finder, None
 
     def wait(self, until, look):
         """Wait for the end of the read. A normal read is much faster than one second. During a slow one, call `look` each second."""
@@ -653,14 +654,23 @@ class Reads:
 
     def work(self, terminals, result):
         try:
-            result.append((threads.read(self.data, terminals), None))
+            result.append((threads.read(self.data, terminals, self.finder), None))
         except Exception as error:  # `read` raises it again in the main thread.
             result.append((None, error))
 
 
+def finder_for(options):
+    """Give the object that finds the agents of the threads in their logs, or None if the person does not want it."""
+    folder = os.path.join(os.path.expanduser(reader.RECORDS), reader.FOUND)
+    if options.no_detect:
+        shutil.rmtree(folder, ignore_errors=True)
+        return None
+    return finder.Finder(threads.AGENTS, folder)
+
+
 def run(core, sidebar, status, options, folder, lock):
     good = full = time.monotonic()  # The times of the last good read of T3 Code, and of the last time that no row was missing.
-    failure, reads = None, Reads(options.data)  # `failure` is the reason why the last read or the last start had no answer.
+    failure, reads = None, Reads(options.data, finder_for(options))  # `failure` is the reason why the last read or the last start had no answer.
 
     hint = ""  # What the last good read says about the threads without an agent.
 
@@ -818,7 +828,8 @@ def print_status(folder):
 
 def setup(options, folder):
     data = options.data or os.environ.get("T3CODE_HOME")
-    given = [*(["--data", os.path.abspath(os.path.expanduser(data))] if data else []), *(["--url", options.url] if options.url else [])]
+    given = [*(["--data", os.path.abspath(os.path.expanduser(data))] if data else []), *(["--url", options.url] if options.url else []),
+             *(["--no-detect"] if options.no_detect else [])]
     begin = time.time()
     service.setup([sys.executable, os.path.abspath(__file__), "run", *given])
     end = time.monotonic() + WAIT
@@ -851,10 +862,11 @@ def main():
     parser.add_argument("--data", metavar="DIRECTORY", help="the T3 Code data directory, by default T3CODE_HOME or ~/.t3")
     parser.add_argument("--url", metavar="ADDRESS", type=web_address,
                         help="open threads at this address of T3 Code, and not in its desktop app")
+    parser.add_argument("--no-detect", action="store_true", help="do not read the session logs of agents")
     options = parser.parse_args()
     if not options.command:
         sys.exit(f"The program runs in the background now, and not in a tab. Set it up one time, with the same options: {command_of('setup')}")
-    if options.command not in ("setup", "run") and (options.data or options.url):
+    if options.command not in ("setup", "run") and (options.data or options.url or options.no_detect):
         parser.error("only setup and run have options")
     for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(ending, lambda *_: sys.exit(0))

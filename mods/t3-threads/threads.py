@@ -26,20 +26,24 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
+import claude
+import codex
 import hermes
+import pi
 import reader
 
 ERRORS = (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError)  # What a failed read raises.
 
 # Agents that have more than one session in the same terminal over time. The key is the name that the
-# agent reports to Herdr. To support another agent, add a file with a function `sessions`, and a line here.
-AGENTS = {"hermes": hermes.sessions}
+# agent reports to Herdr. To support another agent, add a file with the functions `sessions` and `calls`, and a line here.
+AGENTS = {"hermes": hermes, "pi": pi, "codex": codex, "claude-code": claude}
+SAME = {"claude": "claude-code"}  # The Herdr app has another name for this agent.
 
 
 def terminal_of(record, terminals, sessions):
     """Give the terminal that a record names, or None when it is not certain."""
     if record["session"]:
-        owners = [address for address, ids in sessions.get(record["agent"], {}).items() if record["session"] in ids]
+        owners = [address for address, ids in sessions.get(SAME.get(record["agent"], record["agent"]), {}).items() if record["session"] in ids]
         return owners[0] if len(owners) == 1 else None  # The same session in two terminals has no clear owner.
     terminal = terminals.get(record["terminal"])
     # A terminal with another start is a different terminal with the same address, for example in another Herdr session.
@@ -58,17 +62,21 @@ def agent_of(record, terminals, sessions):
     return None
 
 
-def read(data, terminals):
-    """Give the document of reader.py, with an `agent` in each thread."""
+def read(data, terminals, finder=None):
+    """Give the document of reader.py, with an `agent` in each thread. A record of record.py comes before a found agent."""
     data = os.path.expanduser(data or os.environ.get("T3CODE_HOME") or "~/.t3")
     document = reader.document(data, os.path.expanduser(reader.RECORDS), datetime.now(timezone.utc))
     threads = document.get("threads", [])
-    named = {thread["record"]["agent"] for thread in threads if thread["record"] and thread["record"]["session"]}
-    sessions = {agent: find([each for each in terminals if each["agent"] == agent and each["pid"]])
-                for agent, find in AGENTS.items() if agent in named}
+    named = {SAME.get(each["agent"], each["agent"]) for thread in threads
+             if (each := thread["record"] or thread["found"]) and each["session"]}
+    sessions = {agent: file.sessions([each for each in terminals if SAME.get(each["agent"], each["agent"]) == agent and each["pid"]])
+                for agent, file in AGENTS.items() if finder or agent in named}
+    if finder and document["state"] == "ok":
+        finder.update(threads, sessions)
     known = {terminal["address"]: terminal for terminal in terminals}
     for thread in threads:
-        thread["agent"] = agent_of(thread.pop("record"), known, sessions)
+        given, found, _ = thread.pop("record"), thread.pop("found"), thread.pop("created")
+        thread["agent"] = agent_of(given or found, known, sessions)
     return document
 
 

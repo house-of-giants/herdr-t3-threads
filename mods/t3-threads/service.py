@@ -10,7 +10,7 @@ import sys
 
 NAME = "herdr-t3-threads.service"
 # What the environment of `setup` can have, and what a service does not have by itself.
-KEPT = ("HC_SESSION", "HC_TERMINAL_SOCKET", "HERMES_HOME")
+KEPT = ("HC_SESSION", "HC_TERMINAL_SOCKET", "HERMES_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_STATE_HOME")
 
 
 def socket_of_core():
