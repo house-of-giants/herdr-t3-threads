@@ -144,6 +144,8 @@ python3 ~/herdr-t3-threads/mods/t3-threads/sidebar.py setup --no-detect
 
 The program then reads no session log, removes what it found before, and does not use what another Herdr session of yours finds. Add your other [options](#options) to the command. Only threads with a record have an agent then.
 
+[Without systemd](#without-systemd), end the program with Ctrl+C, and start `run` again with `--no-detect` and your other options.
+
 ### All other agents
 
 An agent can record itself, with one command after it starts a thread. A record always wins over the detection. Tell your agent to use this in place of `t3 thread start`, for example in its `AGENTS.md`:
@@ -270,6 +272,8 @@ To update:
 git -C ~/herdr-t3-threads pull
 systemctl --user restart herdr-t3-threads
 ```
+
+[Without systemd](#without-systemd), end the program with Ctrl+C after the pull, and start `run` again with your options.
 
 If you use the panel, copy its folder again. Your settings stay.
 
