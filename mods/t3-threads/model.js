@@ -35,7 +35,7 @@ export function settingsOf(text) {
 export const addressOn = (machine, terminal) => machine ? `${machine}/${terminal}` : terminal;
 const machineOf = address => address.includes("/") ? address.slice(0, address.lastIndexOf("/")) : null;
 
-const WITH_SESSIONS = ["hermes"]; // The agents in AGENTS of threads.py. Only they need their arguments.
+const WITH_SESSIONS = ["hermes"]; // The agents whose file in AGENTS of threads.py needs the arguments of the program.
 
 /** Give the live terminals of the T3 machine in the form that threads.py needs. That file has the
  *  rule for the agent of a thread. The arguments of other programs stay out, because other people on
