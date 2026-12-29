@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import shutil
@@ -5,11 +6,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from t3_data import T3, at
 
 MOD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mods", "t3-threads")
+sys.path.insert(0, MOD)
+import reader  # noqa: E402
 
 LONG_AGO, FAR_AHEAD = "2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z"
 
@@ -318,6 +322,33 @@ class Source(ReaderTest):
             document = self.read()
             self.assertEqual((document["environment"], document["origin"], document["app"], document["running"]),
                              ("env-1", "http://127.0.0.1:3773", False, is_running))
+
+    def test_only_a_process_that_is_surely_t3_counts_as_a_t3_that_runs(self):
+        database = os.path.join(self.t3.state, "statev2.sqlite")
+        stamp = lambda seconds: (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+        ended, other = subprocess.Popen(["true"]), subprocess.Popen(["sleep", "60"])
+        code = f"import time; file = open({database!r}); print(flush=True); time.sleep(60)"
+        t3 = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+        for process in (ended, other, t3):
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+        self.addCleanup(t3.stdout.close)
+        t3.stdout.readline()
+        os.waitid(os.P_PID, ended.pid, os.WEXITED | os.WNOWAIT)  # It ended, but its parent did not collect it.
+        cases = {
+            "T3 wrote the file after its start": (other, stamp(5), True),
+            "the process ended, but its parent did not collect it": (ended, stamp(5), False),
+            "the start of T3 is not known": (other, None, False),
+            "the start of T3 is a second before the start of the process": (other, stamp(-1), False),
+            "the clock jumped, but the process has the database open": (t3, stamp(-3600), True),
+        }
+        no_proc = mock.patch.object(reader, "PROC", "/no/such/folder")  # As on macOS.
+        for system in (contextlib.nullcontext(), no_proc):
+            for name, (process, started, is_running) in cases.items():
+                with self.subTest(name, system=type(system).__name__), system:
+                    if system is no_proc and process is t3 and not shutil.which("lsof"):
+                        self.skipTest("needs lsof")
+                    self.assertIs(reader.is_running({"pid": process.pid, "startedAt": started}, database), is_running)
 
     def test_a_state_file_that_does_not_say_if_t3_runs_never_gives_a_list(self):
         self.t3.thread("a", "running")

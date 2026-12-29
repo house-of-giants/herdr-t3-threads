@@ -29,7 +29,7 @@ select id from family"""
 def latest_start(pid, stamp):
     """Give the latest time at which a process can have started. `stamp` is the start that `ps` gives."""
     try:
-        return reader.start_in_proc(pid)
+        return reader.process_in_proc(pid)[1]
     except OSError:
         return reader.start_in_ps(stamp)
 

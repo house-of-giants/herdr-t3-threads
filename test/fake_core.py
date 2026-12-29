@@ -58,10 +58,14 @@ class Core:
         self.folder = tempfile.mkdtemp(prefix="core-", dir="/tmp")
         self.path = os.path.join(self.folder, "sock")
         self.env = {"PATH": os.environ["PATH"], "HOME": folder, "HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.path}
-        self.live, self.calls, self.lock, self.count = {}, [], threading.RLock(), 0
+        self.live, self.lock, self.count = {}, threading.RLock(), 0
         self.finished = []  # The addresses that stay in the list after the end, because they have no `rm`.
         self.slow = 0  # Seconds until a terminal goes away after its program ended.
         self.refused = None  # The kind of the error for each new row.
+        self.row_argv = None  # The program for each new row, in place of the one in the call.
+        self.broken = None  # A function that tells if a call fails, from its method.
+        self.is_late = False  # The answer for a new row has no process number yet.
+        self.calls = []  # The calls that came through the socket. The calls of a test are not here.
         self.remote = []  # Terminals of other machines, which herdr-core also lists.
         core = self
 
@@ -69,6 +73,7 @@ class Core:
             def handle(self):
                 for line in self.rfile:
                     request = json.loads(line)
+                    core.calls.append((request["method"], request["params"]))
                     try:
                         answer = {"result": core.answer(request["method"], request["params"])}
                     except Refused as error:
@@ -86,14 +91,21 @@ class Core:
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
 
     def answer(self, method, params):
-        self.calls.append((method, params))
+        if self.broken and self.broken(method):
+            raise Refused("internal")
         if method == "terminal.list":
-            with self.lock:
-                return {"terminals": [terminal.shown() for terminal in self.live.values()] + self.remote}
+            return {"terminals": self.listed()}
         assert method == "terminal.run", method
         if self.refused:
             raise Refused(self.refused)
-        return self.run(**params).shown()
+        if self.row_argv:
+            params = {**params, "argv": self.row_argv}
+        facts = self.run(**params).shown()
+        return {**facts, "pid": None} if self.is_late else facts
+
+    def listed(self):
+        with self.lock:
+            return [terminal.shown() for terminal in self.live.values()] + self.remote
 
     def run(self, argv, name=None, parent=None, **facts):
         with self.lock:

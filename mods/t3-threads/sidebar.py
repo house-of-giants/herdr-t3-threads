@@ -51,7 +51,7 @@ PROGRAM, LABEL = "T3 thread", "t3-threads"  # The name of the program of a row, 
 FOCUS_REPORTS, FOCUS = "\x1b[?1004h", b"\x1b[I"
 
 NAME_LENGTH = 32  # The limit of herdr-core.
-LONG = 10000  # The longest title in a preview. A pipe takes 64 KiB, which is more than this.
+LONG = 10000  # The longest title in a preview.
 TRIES = 5  # How many names to try for a row.
 
 
@@ -115,6 +115,11 @@ def described(terminal):
 def agent_in(terminal):
     """Give the agent in a terminal and the number of its process."""
     return (terminal.get("status") or {}).get("app"), (terminal.get("foreground") or {}).get("pid")
+
+
+def thread_of(terminal):
+    """Give the thread of a row, or None if the terminal is not a row. A shell in the place of a row keeps the label."""
+    return terminal["labels"].get(LABEL) if terminal["argv"][3:4] == [PROGRAM] else None
 
 
 def slug(text):
@@ -213,25 +218,37 @@ class Row:
 
     def __init__(self, pipe):
         self.pipe = pipe
-        self.state = self.text = None
+        self.is_live = False  # True after herdr-core has the first state of the row. Before that, its start can fail.
+        self.state = self.text = None  # What the row must show.
+        self.sent_state = None
+        self.is_due = False  # True if the pipe must still get the text from its first byte.
+        self.rest = b""  # The part of a text that the pipe did not take yet.
 
     def is_in(self, terminals):
-        """Tell if the terminal of the row still has the program of this row."""
+        """Tell if the terminal of the row still has the program of this row. The number is None while herdr-core starts it."""
         own = terminals.get(self.address)
         return bool(own and own["pid"] == self.pid)
 
     def show(self, state, text):
         """Send only a change. Each text that a terminal prints makes work for Herdr."""
-        if (state, text) != (self.state, self.text) and self.send((report(state) if state != self.state else "") + text):
+        if (state, text) != (self.state, self.text):
             self.state, self.text = state, text
+            self.show_again()
 
-    def send(self, text):
-        """Tell if the pipe took all of the text. It is full when the program of the row does not read."""
-        data = text.encode()
-        try:
-            return os.write(self.pipe.end, data) == len(data)
-        except BlockingIOError:
-            return False
+    def show_again(self):
+        self.is_due = True
+        self.send()
+
+    def send(self):
+        """Write what the pipe takes now. A text that started must end first, because it can stop in a control sequence."""
+        while self.rest or self.is_due:
+            if not self.rest:
+                change = report(self.state) if self.state != self.sent_state else ""
+                self.rest, self.sent_state, self.is_due = (change + self.text).encode(), self.state, False
+            try:
+                self.rest = self.rest[os.write(self.pipe.end, self.rest):]
+            except BlockingIOError:
+                return  # The pipe is full. Sidebar.wait sends the rest.
 
 
 def version_of(thread):
@@ -253,13 +270,19 @@ class Sidebar:
         self.started = 0
 
     def notice_ends(self, terminals):
-        """Forget the rows that ended. If the agent of a row still runs, the person closed the row."""
+        """Forget the rows that ended. If the agent of a row still runs, the person closed the row.
+
+        A row that ended before herdr-core had its first state is a failed start. The next read tries again.
+        """
         self.ending = {thread_id: row for thread_id, row in self.ending.items() if row.is_in(terminals)}
         for thread_id, row in list(self.rows.items()):
             if row.is_in(terminals):
+                row.is_live = row.is_live or bool(terminals[row.address]["status"])
                 continue
             parent = terminals.get(row.parent)
-            if parent and parent["pid"] == row.parent_pid:
+            if not row.is_live:
+                self.missing = "its row ended directly after the start"
+            elif parent and parent["pid"] == row.parent_pid:
                 self.closed[thread_id] = row.version
             self.rows.pop(thread_id).pipe.close()
 
@@ -279,26 +302,19 @@ class Sidebar:
             self.end(thread_id)
 
     def wait(self, seconds):
-        """Wait for the next read. If the person opens a row in this time, print the rows again."""
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            is_ready = select.select([self.focus.end], [], [], max(0, end - time.monotonic()))[0]
-            if is_ready and FOCUS in os.read(self.focus.end, 4096):
-                for row in self.rows.values():
-                    row.send(row.text or "")
+        """Wait for the next read. In this time, send the rest of each text that a pipe did not take completely.
 
-    def wait_for_old_rows(self):
-        """Wait for the end of the rows of an earlier program, or a thread has two rows for a moment.
-
-        They end in less than a second. If something removed the folder of that program, it ends after its next read.
+        If the person opens a row, print the rows again.
         """
-        end = time.monotonic() + POLL + 2 * ENDING
-        is_old = lambda each: LABEL in each["labels"] and each["argv"][3:4] == [PROGRAM]
-        try:
-            while time.monotonic() < end and any(map(is_old, self.core.terminals().values())):
-                time.sleep(0.05)
-        except (CoreError, OSError):
-            pass  # `run` tries again and shows the error.
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            full = {row.pipe.end: row for row in self.rows.values() if row.rest}
+            keys, free, _ = select.select([self.focus.end], list(full), [], left)
+            for each in free:
+                full[each].send()
+            if keys and FOCUS in os.read(self.focus.end, 4096):
+                for row in self.rows.values():
+                    row.show_again()
 
     def wait_for_ends(self, terminals):
         """Wait a short time until herdr-core has none of the rows that this program ended. Give its terminals."""
@@ -310,6 +326,16 @@ class Sidebar:
                 break
             time.sleep(0.05)
         return terminals
+
+    def wait_for_starts(self):
+        """Wait a short time until herdr-core has the first state of each new row, or until the row ended."""
+        end = time.monotonic() + ENDING
+        while not all(row.is_live for row in self.rows.values()):
+            if time.monotonic() > end:
+                self.missing = "its row did not start in time"
+                break
+            time.sleep(0.02)
+            self.notice_ends(self.core.terminals())
 
     def update(self, active, terminals, show):
         """Make the rows the same as the active threads. `show` gives the text of a thread."""
@@ -330,11 +356,12 @@ class Sidebar:
             if row:
                 row.version, row.agent = version_of(thread), agent_in(terminals.get(row.parent, {}))
                 row.show(STATES.get(thread["status"], "idle"), show(thread))
+        self.wait_for_starts()
 
     def start(self, thread, terminals):
         """Start the row of a thread. If that is not possible now, give None and keep the reason."""
         parent = terminals.get(thread["agent"] or self.address)
-        if thread["id"] in self.ending or not parent:
+        if thread["id"] in map(thread_of, terminals.values()) or not parent:
             # A second row for the same thread is worse than no row until the next read.
             self.missing = "its old row did not end" if parent else "its agent ended"
             return None
@@ -394,6 +421,26 @@ class Tab:
         states = "" if state == self.state else report("working") + report(state) if state == "done" else report(state)
         self.state, self.shown = state, lines
         print(f"\x1b]0;{title}\x07{states}{lines}", end="", flush=True)
+
+
+def wait_for_old_rows(core, tab, folder):
+    """Wait until herdr-core has no row of an earlier program, because a thread must not have two rows.
+
+    They normally end in less than a second. If something removed the folder of that program, it ends after its next read.
+    """
+    start = time.monotonic()
+    while True:
+        folder.check()
+        reason = "Herdr still has rows of an earlier program. If another tab shows T3 threads, close it."
+        try:
+            if not any(map(thread_of, core.terminals().values())):
+                return
+        except (CoreError, OSError) as error:
+            reason = reader.clean(str(error))
+        is_long = time.monotonic() - start > 2 * ENDING
+        if is_long:
+            tab.show("idle", "Waiting for old rows", reason)
+        time.sleep(ENDING if is_long else 0.05)
 
 
 def run(core, sidebar, tab, options, folder):
@@ -486,11 +533,11 @@ class Keys:
             pass  # The tab is closed.
 
 
-def command_of(path, options, home):
-    """Give the command that starts this program again. A shell can run it."""
-    inside = path.startswith(home + "/")
-    shown = "~/" + shlex.quote(path[len(home) + 1:]) if inside else shlex.quote(path)
-    return " ".join(["python3", shown, *map(shlex.quote, options)])
+def command_of(path, data, url, home):
+    """Give the command that starts this program again, from each folder and in each shell."""
+    options = [*(["--data", os.path.abspath(os.path.expanduser(data))] if data else []), *(["--url", url] if url else [])]
+    shown = lambda text: "~/" + shlex.quote(text[len(home) + 1:]) if text.startswith(home + "/") else shlex.quote(text)
+    return " ".join(["python3", shown(path), *map(shown, options)])
 
 
 def main():
@@ -513,11 +560,13 @@ def main():
     for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(ending, lambda *_: sys.exit(0))
     sidebar = Sidebar(core, address, folder.pipes)
-    command = command_of(os.path.abspath(__file__), sys.argv[1:], os.path.expanduser("~"))
+    command = command_of(os.path.abspath(__file__), options.data or os.environ.get("T3CODE_HOME"), options.url,
+                         os.path.expanduser("~"))
+    tab = Tab(reader.clean(command))
     try:
         with Keys():
-            sidebar.wait_for_old_rows()
-            run(core, sidebar, Tab(reader.clean(command)), options, folder)
+            wait_for_old_rows(core, tab, folder)
+            run(core, sidebar, tab, options, folder)
     finally:
         sidebar.clear()
         sidebar.focus.close()

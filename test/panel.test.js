@@ -74,6 +74,22 @@ test("a thread stays under its agent when one read fails", async () => {
   assert.ok(find(panel.render(), "thread-a"));
 });
 
+test("a thread leaves an agent that is gone, also while the panel waits longer for Python", async () => {
+  const panel = await start(answer({ threads: [withAgent("t1")] }));
+  herdr.fails = { code: 127, stdout: "", stderr: "" };
+  await tick();
+  assert.ok(find(panel.render(), "group-t1"));
+  const program = { key: "codex", name: "Codex" };
+  Object.assign(herdr.terminals[0], { program });
+  Object.assign(herdr.agents[0], { program });
+  Object.assign(herdr, { execs: [], draws: 0 });
+  await tick();
+  assert.equal(herdr.draws, 1);
+  assert.equal(herdr.execs.length, 0, "the panel waits before it starts Python again");
+  assert.equal(find(panel.render(), "group-t1"), undefined);
+  assert.ok(find(panel.render(), "thread-a"));
+});
+
 test("with a machine in the settings, one program runs there and gets its terminals", async () => {
   herdr.settings = '{"machine": "box", "data": "/srv/t3"}';
   const panel = await start(answer({ threads: [withAgent("box/t1", "t1")] }));

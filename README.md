@@ -24,7 +24,7 @@ Do this on the machine that has T3 Code. If that is a remote machine that Herdr 
    python3 ~/herdr-t3-threads/mods/t3-threads/sidebar.py
    ```
 
-The tab becomes the agent "T3 threads", and the threads show below it. Leave the tab without a name of your own, because its title also tells you when something is wrong. To stop, close the tab or press Ctrl+C. All rows then go away.
+The tab becomes the agent "T3 threads", and the threads show below it. Leave the tab without a name of your own, because its title also tells you when something is wrong. To stop, close the tab or press Ctrl+C. All rows then go away. If Herdr still has rows of an earlier start, the title is "Waiting for old rows" until they are gone.
 
 After a restart of the computer, Herdr opens the tab again with a shell in it. Run the same command there. A restart of Herdr itself changes nothing.
 
@@ -73,7 +73,7 @@ python3 ~/herdr-t3-threads/mods/t3-threads/record.py "$id"
 1. `HERMES_SESSION_ID`, the session of a [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 2. `HC_TERMINAL_ID`, the Herdr terminal. Herdr sets it for each program in its terminals.
 
-A record with a session follows the agent when you resume it in another tab. A record with a terminal is good while that terminal exists. If the agent is closed, or if one session is open in two tabs, its threads go below "T3 threads". The same happens to a terminal record when the terminal closes, and to the earlier threads of a Hermes agent after `/new`.
+A record with a session follows the agent when you resume it in another tab. A record with a terminal is good while that terminal exists. It follows the terminal and not the agent: if you end the agent and start another one in the same terminal, the threads of the first agent show below the second one. If the agent is closed, or if one session is open in two tabs, its threads go below "T3 threads". The same happens to a terminal record when the terminal closes, and to the earlier threads of a Hermes agent after `/new`.
 
 You can also name the source yourself:
 
@@ -137,7 +137,7 @@ The panel starts `python3` every 5 seconds, and only while the window is visible
 Both read these files and write to none of them:
 
 - `userdata/statev2.sqlite` in the T3 Code data directory, in read-only mode. This gives thread titles, project names, statuses and times. Messages and login data are not read. While T3 Code is stopped, SQLite can create its two helper files, `-shm` and `-wal`, beside the database. T3 Code makes the same files when it runs.
-- `environment-id`, `server-runtime.json` and `desktop-host-scope` in the same directory. A link needs the first two, and the third one tells if you use the desktop app. The process number in the second file tells if T3 Code runs. After a crash another program can have this number, so the program also looks at the start time of that process and at its open files.
+- `environment-id`, `server-runtime.json` and `desktop-host-scope` in the same directory. A link needs the first two, and the third one tells if you use the desktop app. The process number in the second file tells if T3 Code runs. After a crash another program can have this number, so the program also looks at the start time of that process. If the time does not show that it is T3 Code, it must have the database open.
 - The records in `~/.local/state/herdr-t3-threads`.
 - For Hermes only, `~/.hermes/terminal-sessions` and the links between sessions in `~/.hermes/state.db`. Hermes starts a new session id when it compresses a long conversation, and these links connect the two.
 
@@ -146,7 +146,7 @@ Both read these files and write to none of them:
 ## Limits
 
 - In an agent, `hc wait --children` also counts the threads below that agent. `all` waits until none of them works, and `any` ends when one of them stops. To wait for one helper, use its name: `hc wait NAME`.
-- If you give a row its own pane with **keep**, it belongs to you. When herdr-core stops, Herdr puts a shell in that pane.
+- If you give a row its own pane with **keep**, the pane is yours, but the row still follows its thread. It ends when the thread leaves the list or moves to another agent, and when T3 Code or this program stops. When herdr-core stops, Herdr puts a shell in that pane.
 - After you stop the program, an older herdr-core, such as 0.1.14, keeps its tab in the list of agents until you close the tab. After `kill -9`, the text of the program also stays in the tab.
 - One Herdr session shows one T3 Code.
 - Tested with Herdr 0.1.21, herdr-core 0.1.14 and 0.1.23, and T3 Code 0.1.15 and 0.1.17, on Linux. It should work on macOS, but nobody has tested it there. It does not work on Windows.

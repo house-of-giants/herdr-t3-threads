@@ -19,6 +19,7 @@ import urllib.parse
 from datetime import datetime, timezone
 
 RECORDS = "~/.local/state/herdr-t3-threads"  # record.py writes here.
+PROC = "/proc"  # Linux only.
 
 ACTIVE = ("queued", "preparing", "starting", "running", "waiting")
 STOPPED = ("interrupted", "cancelled", "rolled_back")
@@ -227,14 +228,14 @@ def text_in(state, key):
     return clean(state[key]) if isinstance(state.get(key), str) else None
 
 
-def start_in_proc(pid):
-    """Give the time when a process started, from /proc. macOS has no /proc, and that is an OSError."""
-    with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as file:
-        ticks = int(file.read().rpartition(")")[2].split()[19])
-    with open("/proc/uptime", encoding="utf-8") as file:
+def process_in_proc(pid):
+    """Give the state of a process and its latest start, from /proc. macOS has no /proc, and that is an OSError."""
+    with open(f"{PROC}/{pid}/stat", encoding="utf-8", errors="replace") as file:
+        fields = file.read().rpartition(")")[2].split()
+    with open(f"{PROC}/uptime", encoding="utf-8") as file:
         uptime = float(file.read().split()[0])
     # The process started in this tick. Thus the latest start is the end of the tick.
-    return time.time() - uptime + (ticks + 1) / os.sysconf("SC_CLK_TCK")
+    return fields[0], time.time() - uptime + (int(fields[19]) + 1) / os.sysconf("SC_CLK_TCK")
 
 
 def start_in_ps(stamp):
@@ -242,20 +243,27 @@ def start_in_ps(stamp):
     return time.mktime(time.strptime(stamp.strip(), "%a %b %d %H:%M:%S %Y")) + 1
 
 
-def start_of(pid):
-    """Give the time when a process started, or None."""
+def ask(*command):
+    """Run a program of the system, and give its output."""
+    env = {**os.environ, "LC_ALL": "C", "PATH": os.environ.get("PATH", "") + ":/usr/bin:/bin:/usr/sbin"}
+    return subprocess.run(command, capture_output=True, text=True, timeout=5, env=env).stdout
+
+
+def process_of(pid):
+    """Give the state of a process and its latest start, or None if there is no such process."""
     try:
-        return start_in_proc(pid)
+        return process_in_proc(pid)
     except OSError:
-        said = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
-                              env={**os.environ, "LC_ALL": "C"}).stdout
-        return start_in_ps(said) if said.strip() else None
+        state, _, stamp = ask("ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)).strip().partition(" ")
+        return (state, start_in_ps(stamp)) if stamp else None
 
 
 def has_open(pid, path):
-    """Tell if a process has a file open. Without /proc, the answer is no."""
+    """Tell if a process has a file open. Without an answer from the system, it is no."""
     try:
-        return any(os.path.realpath(entry.path) == os.path.realpath(path) for entry in os.scandir(f"/proc/{pid}/fd"))
+        if os.path.exists(PROC):
+            return any(os.path.realpath(entry.path) == os.path.realpath(path) for entry in os.scandir(f"{PROC}/{pid}/fd"))
+        return f"p{pid}" in ask("lsof", "-a", "-p", str(pid), "-Fp", path).split()
     except OSError:
         return False
 
@@ -273,11 +281,14 @@ def is_running(server, database):
         return False
     except OSError:
         pass
+    process = process_of(pid)
+    if not process or process[0][0] in "ZX":
+        return False  # It ended. Z means that its parent did not collect it yet.
     # After a crash or a restart of the computer, the file stays, and another program can get the number.
-    # That program started after T3 wrote the file. The clock can also jump, but T3 has its database open.
-    written, started = time_of(server.get("startedAt")), start_of(pid)
-    is_newer = bool(written and started and started > written.timestamp() + 2)
-    return not is_newer or has_open(pid, database)
+    # That program started after T3 wrote the file. If the times do not show that this is T3, for example
+    # because the clock jumped, only a process that has the database open is T3.
+    written = time_of(server.get("startedAt"))
+    return bool(written and process[1] < written.timestamp()) or has_open(pid, database)
 
 
 def document(data, records, now):

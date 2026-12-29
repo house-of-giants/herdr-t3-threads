@@ -49,6 +49,7 @@ export default class T3Threads extends View {
       // Without Python, macOS can open an install dialog for each start of python3. Thus wait longer.
       const waits = this.problem?.kind === "python" && Date.now() - this.startedAt < POLL_WITHOUT_PYTHON;
       if (!window()?.visible) return;
+      this.check();
       if (this.reads || waits) this.update(cx); // A warning also shows while there is no new answer.
       else this.read(cx);
     });
@@ -62,6 +63,13 @@ export default class T3Threads extends View {
       try { await this.readAll(); } finally { this.reads = false; }
       this.update(cx);
     });
+  }
+
+  /** An answer gets old. Take a thread away from an agent that is not in its terminal any more. */
+  check() {
+    if (!this.document?.threads) return;
+    const now = terminalsOf(terminals(), agents(), this.settings.machine);
+    this.document = { ...this.document, threads: certain(this.document.threads, this.live, now) };
   }
 
   /** Draw only a change, because each redraw of a mod draws the full window. */
@@ -87,10 +95,7 @@ export default class T3Threads extends View {
       this.problem = null;
     } catch (error) {
       this.problem = problemOf(error, given.machine);
-      if (this.document?.threads) {
-        const now = terminalsOf(terminals(), agents(), given.machine);
-        this.document = { ...this.document, threads: certain(this.document.threads, this.live, now) };
-      }
+      this.check();
     }
   }
 

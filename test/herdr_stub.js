@@ -3,7 +3,7 @@
 /** What Herdr has and what the panel did. */
 export const herdr = {};
 export function reset() {
-  Object.assign(herdr, { visible: true, answer: null, execs: [], opened: [], notices: [], draws: 0, timers: [], tasks: [], runs: [], agents: [], terminals: [], settings: null, files: async () => "" });
+  Object.assign(herdr, { visible: true, answer: null, fails: null, execs: [], opened: [], notices: [], draws: 0, timers: [], tasks: [], runs: [], agents: [], terminals: [], settings: null, files: async () => "" });
   globalThis.localStorage = { getItem: () => null, setItem() {} };
 }
 
@@ -49,5 +49,5 @@ export const readTextFile = async name => name.endsWith("settings.json") ? herdr
 export const notify = notice => herdr.notices.push(notice);
 export const exec = async (...given) => {
   herdr.execs.push(given);
-  return { code: herdr.answer ? 0 : 1, stdout: JSON.stringify(herdr.answer), stderr: "" };
+  return herdr.fails ?? { code: herdr.answer ? 0 : 1, stdout: JSON.stringify(herdr.answer), stderr: "" };
 };
