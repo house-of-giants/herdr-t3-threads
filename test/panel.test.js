@@ -134,6 +134,23 @@ test("a change of the settings removes the list of the old T3 Code", async () =>
   assert.equal(find(panel.render(), "thread-a"), undefined);
 });
 
+test("a click on a row of the old T3 Code does nothing while the panel reads the new one", async () => {
+  const panel = await start(answer({ app: true }));
+  const old = panel.render();
+  let answers;
+  herdr.wait = new Promise(done => { answers = done; });
+  Object.assign(herdr, { settings: '{"machine": "box"}', execs: [], draws: 0 });
+  for (const timer of herdr.timers) timer(cx);
+  while (!herdr.execs.length) await new Promise(setImmediate);
+  assert.equal(herdr.draws, 1, "the old list goes away before the new one is there");
+  assert.equal(find(panel.render(), "thread-a"), undefined);
+  find(old, "thread-a").click({}, cx); // Herdr did not draw yet.
+  assert.deepEqual([herdr.execs.length, herdr.opened, herdr.notices], [1, [], []]);
+  answers();
+  await settled();
+  assert.ok(find(panel.render(), "thread-a"));
+});
+
 test("the panel reads at each tick, but not while the window is hidden", async () => {
   await start(answer());
   const hidden = async () => { reset(); herdr.visible = false; new T3Threads().init({}, cx); await settled(); return herdr.execs.length; };

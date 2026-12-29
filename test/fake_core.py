@@ -27,6 +27,7 @@ class Terminal:
         self.facts = {"address": address, "argv": argv, "created_ms": int(time.time() * 1000), "state": "live",
                       "name": None, "parent": None, "labels": {}, "no_notify": False, "rm": False, **facts}
         self.output = b""
+        self.lock = threading.Lock()  # The reader closes the master while another thread can use it.
         self.master, slave = os.openpty()
         self.program = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
                                         preexec_fn=self.prepare)
@@ -37,6 +38,19 @@ class Terminal:
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         for number in (signal.SIGINT, signal.SIGHUP):  # The program that runs the tests can ignore them.
             signal.signal(number, signal.SIG_DFL)
+
+    def type(self, keys):
+        with self.lock:
+            os.write(self.master, keys)
+
+    def modes(self):
+        with self.lock:
+            return termios.tcgetattr(self.master)
+
+    def close(self):
+        with self.lock:
+            os.close(self.master)
+            self.master = -1  # A later use is an error, and never uses a new file with the old number.
 
     def shown(self):
         """Give the facts in the form of herdr-core. The status comes from the output (OSC 7501)."""
@@ -49,7 +63,8 @@ class Terminal:
     def page(self):
         """Give the text that the terminal shows now, without control sequences."""
         last = self.output.rpartition(b"\x1b[3J")[2]
-        return re.sub(rb"\x1b\][^\x1b\x07]*(\x1b\\|\x07)|\x1b\[[0-9;?]*[A-Za-z]", b"", last).decode()
+        text = re.sub(rb"\x1b\][^\x1b\x07]*(\x1b\\|\x07)|\x1b\[[0-9;?]*[A-Za-z]", b"", last)
+        return text.decode(errors="replace")  # The output can end in the middle of a character.
 
 
 class Core:
@@ -142,6 +157,7 @@ class Core:
                 break
             terminal.output += data
         terminal.program.wait()
+        terminal.close()
         time.sleep(self.slow)
         with self.lock:
             if self.live.get(address) is not terminal:

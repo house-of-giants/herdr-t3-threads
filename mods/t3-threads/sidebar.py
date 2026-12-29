@@ -262,6 +262,7 @@ class Sidebar:
     def __init__(self, core, address, folder):
         self.core, self.address, self.folder = core, address, folder
         self.focus = Pipe(folder, 0)  # All rows write their focus reports here.
+        self.keys = b""  # The end of the last read, because a report can come in two reads.
         self.rows = {}  # {thread id: Row}
         self.names = {}  # {thread id: name}. A name stays the same while the thread is active.
         self.closed = {}  # {thread id: version}. The rows that the person closed.
@@ -312,9 +313,12 @@ class Sidebar:
             keys, free, _ = select.select([self.focus.end], list(full), [], left)
             for each in free:
                 full[each].send()
-            if keys and FOCUS in os.read(self.focus.end, 4096):
-                for row in self.rows.values():
-                    row.show_again()
+            if keys:
+                keys = self.keys + os.read(self.focus.end, 4096)
+                self.keys = keys[1 - len(FOCUS):]  # This is shorter than a report. Thus no report counts two times.
+                if FOCUS in keys:
+                    for row in self.rows.values():
+                        row.show_again()
 
     def wait_for_ends(self, terminals):
         """Wait a short time until herdr-core has none of the rows that this program ended. Give its terminals."""

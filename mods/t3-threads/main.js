@@ -60,7 +60,7 @@ export default class T3Threads extends View {
     this.reads = true;
     this.startedAt = Date.now();
     cx.spawn(async cx => {
-      try { await this.readAll(); } finally { this.reads = false; }
+      try { await this.readAll(cx); } finally { this.reads = false; }
       this.update(cx);
     });
   }
@@ -80,13 +80,15 @@ export default class T3Threads extends View {
     cx.notify();
   }
 
-  async readAll() {
+  async readAll(cx) {
     const { settings: given, error } = await file("settings.json").then(settingsOf, () => ({ error: "Herdr cannot read the file." }));
     this.settingsError = error;
     if (error) return;
     // A list from the T3 Code of the old settings is not an old list. It is a wrong list.
-    if (JSON.stringify(given) !== JSON.stringify(this.settings)) this.document = null;
+    const isChanged = JSON.stringify(given) !== JSON.stringify(this.settings);
+    if (isChanged) this.document = null;
     this.settings = given;
+    if (isChanged) this.update(cx);
     const live = terminalsOf(terminals(), agents(), given.machine);
     try {
       this.document = await readThreads({ data: given.data, terminals: live }, given.machine);
@@ -114,6 +116,7 @@ export default class T3Threads extends View {
   }
 
   open(thread, cx) {
+    if (this.document?.state !== "ok") return; // The list of this thread is gone, but Herdr did not draw yet.
     const link = linkOf(thread, this.document, this.settings);
     if (!link) {
       notify({ title: "T3 Code is not running", body: "Start T3 Code, then click the thread again.", level: "error" });

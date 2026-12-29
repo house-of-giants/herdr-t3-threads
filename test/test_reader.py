@@ -334,7 +334,9 @@ class Source(ReaderTest):
             self.addCleanup(process.kill)
         self.addCleanup(t3.stdout.close)
         t3.stdout.readline()
-        os.waitid(os.P_PID, ended.pid, os.WEXITED | os.WNOWAIT)  # It ended, but its parent did not collect it.
+        can_wait = hasattr(os, "waitid")  # Python on macOS has it since version 3.13.
+        if can_wait:
+            os.waitid(os.P_PID, ended.pid, os.WEXITED | os.WNOWAIT)  # It ended, but its parent did not collect it.
         cases = {
             "T3 wrote the file after its start": (other, stamp(5), True),
             "the process ended, but its parent did not collect it": (ended, stamp(5), False),
@@ -348,6 +350,8 @@ class Source(ReaderTest):
                 with self.subTest(name, system=type(system).__name__), system:
                     if system is no_proc and process is t3 and not shutil.which("lsof"):
                         self.skipTest("needs lsof")
+                    if process is ended and not can_wait:
+                        self.skipTest("needs os.waitid")
                     self.assertIs(reader.is_running({"pid": process.pid, "startedAt": started}, database), is_running)
 
     def test_a_state_file_that_does_not_say_if_t3_runs_never_gives_a_list(self):

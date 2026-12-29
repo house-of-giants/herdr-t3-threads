@@ -233,8 +233,23 @@ class Rows(SidebarTest):
         self.assertIn(b"\x1b[?1004h", before, "the terminal must send focus reports")
         self.reads()
         self.assertEqual(self.row("a").output, before, "without a change, a row prints nothing")
-        os.write(self.row("a").master, b"\x1b[I")
+        self.row("a").type(b"\x1b[I")
         self.until(2, lambda: self.row("a").output.count(b"t3code://threads/env-1/a"))
+
+    def test_a_focus_report_counts_one_time_also_if_it_comes_in_two_reads(self):
+        own = sidebar.Sidebar(None, "t1", self.home)
+        self.addCleanup(own.focus.close)
+        row = own.rows["a"] = sidebar.Row(sidebar.Pipe(self.home, 1))
+        self.addCleanup(row.pipe.close)
+        row.show("working", "text")
+        os.read(row.pipe.end, 4096)
+        for before in range(4092, 4098):  # One read takes 4096 bytes. The report comes before, on and after its end.
+            with self.subTest(before):
+                os.write(own.focus.end, b"x" * before + b"\x1b[I")
+                own.wait(0.05)
+                os.write(own.focus.end, b"x")
+                own.wait(0.05)
+                self.assertEqual(os.read(row.pipe.end, 4096), b"text")
 
     def test_ctrl_z_does_not_stop_the_updates(self):
         self.t3.thread("a", "running")
@@ -242,7 +257,7 @@ class Rows(SidebarTest):
         command = shlex.join([sys.executable, "-c", PROGRAM])
         tab = self.core.run(["sh", "-mc", f"{command}; true"], labels={"herdr.tab": "x"})
         self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
-        os.write(tab.master, b"\x1a")
+        tab.type(b"\x1a")
         time.sleep(0.2)
         self.set_run("a", "failed")
         self.until("error", lambda: self.rows()["a"][2])
@@ -481,7 +496,7 @@ class Ends(SidebarTest):
         self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working")}, self.rows)
         self.t3.thread("c", "running")
         self.until("working", lambda: self.rows().get("c", (None,) * 3)[2])
-        os.write(self.row("c").master, b"\x1b[I")
+        self.row("c").type(b"\x1b[I")
         self.until(2, lambda: self.row("c").output.count(b"t3code://threads/env-1/c"))
 
     def test_a_new_program_waits_for_old_rows_and_never_gives_two_rows(self):
@@ -537,7 +552,7 @@ class Ends(SidebarTest):
         self.tab = self.core.run(["sh", "-c", f"trap : INT; {command}; sleep 60"], labels={"herdr.tab": "z"}).facts["address"]
         self.t3.write("server-runtime.json", "{}")  # The tab shows an error.
         self.until("error", lambda: self.title()[1])
-        os.write(self.core.live[self.tab].master, b"\x03")
+        self.core.live[self.tab].type(b"\x03")
         self.until((("", "idle"), ""), lambda: (self.title(), self.core.live[self.tab].page()))
 
     def test_a_pid_that_another_program_has_now_is_a_stop_of_t3(self):
@@ -585,7 +600,7 @@ class Ends(SidebarTest):
 
     def test_ctrl_s_does_not_leave_an_old_row(self):
         for address in (self.tab, self.row("a").facts["address"], self.row("b").facts["address"]):
-            os.write(self.core.live[address].master, b"\x13")
+            self.core.live[address].type(b"\x13")
         time.sleep(0.2)
         self.set_run("b", "failed")
         self.until("error", lambda: self.rows()["b"][2])
@@ -597,9 +612,9 @@ class Ends(SidebarTest):
         self.until({}, self.rows)
         command = shlex.join([sys.executable, "-c", PROGRAM])
         shell = self.core.run(["sh", "-c", f"trap : INT; {command}; sleep 60"], labels={"herdr.tab": "z"})
-        stops_output = lambda: bool(termios.tcgetattr(shell.master)[0] & termios.IXON)
+        stops_output = lambda: bool(shell.modes()[0] & termios.IXON)
         self.until((["a", "b"], False), lambda: (sorted(self.rows()), stops_output()))
-        os.write(shell.master, b"\x03")
+        shell.type(b"\x03")
         self.until(({}, True), lambda: (self.rows(), stops_output()))
 
 
