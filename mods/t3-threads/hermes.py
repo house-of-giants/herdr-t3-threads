@@ -13,6 +13,7 @@ import urllib.parse
 
 import logs
 import reader
+import shell
 
 # A branch or a reset has a parent session, but it is a different conversation.
 SAME_AGENT = """source is not 'tool' and case when json_valid(model_config) then
@@ -119,8 +120,11 @@ def sessions(terminals):
         process = running.get(terminal["pid"])
         if not process:
             continue
-        # The option keeps its first value after /new, and the breadcrumb keeps its value after /branch.
-        session = resumed(commands.get(terminal["pid"]) or []) or breadcrumb(home, *process) or resumed(terminal["argv"])
+        if terminal["pid"] in commands:
+            session = resumed(commands[terminal["pid"]] or [])  # Without a command, Hermes has no session now.
+        else:
+            # The option keeps its first value after /new, and the breadcrumb keeps its value after /branch.
+            session = breadcrumb(home, *process) or resumed(terminal["argv"])
         if session:
             found[terminal["address"]] = family(home, session)
     return found
@@ -128,53 +132,53 @@ def sessions(terminals):
 
 # A branch has a copy of the older calls. They are older than its start.
 CALLS = """select m.id, m.tool_calls, m.timestamp from messages m join sessions s on s.id = m.session_id
-where m.session_id = ? and m.id > ? and m.role = 'assistant' and m.tool_calls like '%thread start%'
+where m.session_id = ? and m.id > ? and m.role = 'assistant' and m.tool_calls like '%thread%start%'
   and m.timestamp >= s.started_at order by m.id"""
 RESULT = """select content, timestamp from messages
 where session_id = ? and id > ? and role = 'tool' and tool_call_id = ? order by id limit 1"""
 
 
-def calls(sessions, memory, until):
-    """Give each new complete call of these sessions, as (session, command, begin, end, output)."""
-    if not sessions:
+def calls(session, memory, until):
+    """Give each new complete call of a session that can start a thread, in the form of logs.py."""
+    if time.monotonic() > until:
         return
     con = connect(folder())
+    con.text_factory = lambda text: text.decode("utf-8", "replace")
     try:
-        for session in sessions:
-            if time.monotonic() > until:
-                return
-            state = memory.setdefault(session, {"last": 0, "open": {}})
-            newest = con.execute("select max(id) from messages where session_id = ?", (session,)).fetchone()[0] or 0
-            if newest == state["last"]:
-                continue
-            for row, text, begin in con.execute(CALLS, (session, state["last"])).fetchall():
-                for name, command in commands_of(text):
-                    state["open"][name] = row, command, begin
-            state["last"] = newest
-            for name, (row, command, begin) in list(state["open"].items()):
-                result = con.execute(RESULT, (session, row, name)).fetchone()
-                if result:
-                    del state["open"][name]
-                    output = output_of(result[0])
-                    if output is not None:
-                        yield session, command, begin, result[1], output
+        last, waiting = memory.get("last", 0), memory.setdefault("open", {})
+        newest = con.execute("select max(id) from messages where session_id = ?", (session,)).fetchone()[0] or 0
+        if newest == last:
+            return
+        for row, text, begin in con.execute(CALLS, (session, last)).fetchall():
+            for name, start in starts_of(text):
+                waiting[name] = row, start, begin
+        memory["last"] = newest
+        for name, (row, start, begin) in list(waiting.items()):
+            result = con.execute(RESULT, (session, row, name)).fetchone()
+            if result:
+                del waiting[name]
+                yield start, begin, result[1], output_of(result[0])
     finally:
         con.close()
 
 
-def commands_of(text):
-    """Give (id, command) for each command in the tool calls of a message. An unknown form gives nothing."""
+def starts_of(text):
+    """Give (id, Start of shell.py) for each call in a message that can start a thread. An unknown form gives nothing."""
+    found = []
     try:
-        return [(call["id"], command) for call in json.loads(text) if call["function"]["name"] == "terminal"
-                and isinstance(command := json.loads(call["function"]["arguments"])["command"], str)]
-    except (ValueError, KeyError, TypeError):
-        return []
+        for call in json.loads(text):
+            if call["function"]["name"] == "terminal" and isinstance(call["id"], str):
+                start = shell.start_in(json.loads(call["function"]["arguments"])["command"])
+                if start:
+                    found.append((call["id"], start))
+    except Exception:  # Each version of Hermes can have another form.
+        pass
+    return found
 
 
 def output_of(text):
     """Give what a command printed, or None."""
     try:
-        output = json.loads(text)["output"]
-        return output if isinstance(output, str) else None
-    except (ValueError, KeyError, TypeError):
+        return json.loads(text)["output"]
+    except Exception:
         return None

@@ -69,19 +69,14 @@ def events(row):
         yield "result", message["toolCallId"], logs.text_of(message["content"]), logs.seconds(row["timestamp"])
 
 
-def calls(sessions, memory, until):
-    """Give each new complete call of these sessions, as (session, command, begin, end, output)."""
+def calls(session, memory, until):
+    """Give each new complete call of a session that can start a thread, in the form of logs.py."""
     home = os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
-    for session in sessions:
-        path = memory.get(session) or next(glob.iglob(
-            os.path.join(glob.escape(home), "sessions", "*", f"*_{glob.escape(session)}.jsonl")), None)
-        if not path:
-            continue
-        if session not in memory:
-            with open(path, "rb") as file:
-                memory[path, "start"] = logs.first_time(file.readline())
-            memory[session] = path
-        for command, begin, end, output in logs.calls(path, memory, events, until):
+    path = memory.get("path") or next(glob.iglob(
+        os.path.join(glob.escape(home), "sessions", "*", f"*_{glob.escape(session)}.jsonl")), None)
+    if path:
+        memory["path"] = path
+        for call in logs.calls(path, memory, events, until):
             # A fork has a copy of the older calls. They are older than its first line.
-            if begin >= memory[path, "start"]:
-                yield session, command, begin, end, output
+            if call[1] >= memory["first"]:
+                yield call

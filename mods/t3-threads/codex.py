@@ -25,15 +25,19 @@ def written_by(pid):
         return found
     found = []
     try:
-        for name in os.listdir(f"{reader.PROC}/{pid}/fd"):
+        names = os.listdir(f"{reader.PROC}/{pid}/fd")
+    except OSError:
+        return []  # The process ended.
+    for name in names:
+        try:
             path = os.readlink(f"{reader.PROC}/{pid}/fd/{name}")
             if LOG.search(path):
                 with open(f"{reader.PROC}/{pid}/fdinfo/{name}", encoding="utf-8") as file:
                     flags = next(line.split()[1] for line in file if line.startswith("flags:"))
                 if int(flags, 8) & os.O_ACCMODE:
                     found.append(path)
-    except (OSError, ValueError, StopIteration):
-        pass  # The process closed a file or ended.
+        except (OSError, ValueError, StopIteration):
+            continue  # The process closed the file.
     return found
 
 
@@ -52,15 +56,14 @@ def sessions(terminals):
     return found
 
 
-def calls(sessions, memory, until):
-    """Give each new complete call of these sessions, as (session, command, begin, end, output)."""
-    for session in sessions:
-        def events(row):
-            item = row["payload"]["item"]
-            # A fork can have a copy of the older lines. They have the id of the first session.
-            if item["type"] == "CommandExecution" and row["payload"]["thread_id"] == session:
-                yield "call", item["id"], shlex.join(item["command"]), row["payload"]["started_at_ms"] / 1000
-                yield "result", item["id"], item["aggregated_output"], row["payload"]["completed_at_ms"] / 1000
+def calls(session, memory, until):
+    """Give each new complete call of a session that can start a thread, in the form of logs.py."""
+    def events(row):
+        item = row["payload"]["item"]
+        # A fork can have a copy of the older lines. They have the id of the first session.
+        if item["type"] == "CommandExecution" and row["payload"]["thread_id"] == session:
+            yield "call", item["id"], shlex.join(item["command"]), row["payload"]["started_at_ms"] / 1000
+            yield "result", item["id"], item["aggregated_output"], row["payload"]["completed_at_ms"] / 1000
 
-        for call in logs.calls(paths[session], memory, events, until) if session in paths else ():
-            yield (session, *call)
+    if session in paths:
+        yield from logs.calls(paths[session], memory, events, until)

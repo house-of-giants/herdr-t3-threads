@@ -4,13 +4,16 @@ A log has private text. Thus no function here prints or raises a part of a log.
 """
 import glob
 import json
+import math
 import os
 import re
 import time
 
 import reader
+import shell
 
-MARK = b"thread start"  # A line without these words, and without the id of an open call, is not important.
+MARK = re.compile(rb"thread\W[\s\S]{0,20}?start")  # A line without these words, and without the id of an open call, is not important.
+LONGEST = 4 * 1024 * 1024  # A longer line, for example with an image, is not read.
 SESSION = re.compile(r"[\w.-]+")  # What a session id can have. It becomes a part of a path.
 
 
@@ -44,16 +47,18 @@ def resume_commands():
         try:
             with open(path, encoding="utf-8") as file:
                 terminals = json.load(file)["terminals"].values()
-        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        except Exception:  # The file is not there, or it has another form.
             continue
         for terminal in terminals:
             try:
                 for pid, word in terminal["resume"]["words"].items():
-                    record = word["record"] or {}
+                    record = word["record"]
+                    if record is None:
+                        found.setdefault(int(pid), None)
                     # Another program can have the number of a program that ended.
-                    if not record or start_of(pid) in (None, record["owner"]["start"]):
-                        found[int(pid)] = record.get("argv")
-            except (KeyError, AttributeError, TypeError, ValueError):
+                    elif start_of(pid) in (None, record["owner"]["start"]):
+                        found[int(pid)] = argv if isinstance(argv := record["argv"], list) and all(isinstance(each, str) for each in argv) else None
+            except Exception:  # The state of herdr-core is not a public form.
                 continue
     return found
 
@@ -85,33 +90,38 @@ def first_time(line):
     """Give the time in the first line of a log. Without a time, each call in the log can be a copy."""
     try:
         return seconds(json.loads(line)["timestamp"])
-    except (ValueError, KeyError, TypeError):
-        return float("inf")
+    except Exception:
+        return math.inf
 
 
-def calls(path, memory, events, until):
-    """Give each new complete call in a log with one JSON value in each line, as (command, begin, end, output).
+def calls(path, state, events, until):
+    """Give each new complete call that can start a thread, as (Start of shell.py, begin, end, output).
 
-    `memory` keeps the position in the file and the open calls. `events` gives ("call", id, command, time) and
-    ("result", id, output, time) for a line. At the time `until`, stop. The next read goes on from there.
+    The log has one JSON value in each line. `events` gives ("call", id, command, time) and ("result", id,
+    output, time) for a line. `state` is a dict. It keeps the position in the file, the time of the first
+    line, and the open calls without their commands. At the time `until`, stop. The next read goes on from there.
     """
-    state = memory.setdefault(path, {"position": 0, "open": {}})
     try:
         file = open(path, "rb")
     except OSError:
         return
     with file:
-        size = os.fstat(file.fileno()).st_size
-        if size < state["position"]:  # This is a new file with the same name.
-            state.update(position=0, open={})
-        if size == state["position"]:
+        facts = os.fstat(file.fileno())
+        if state.get("file") != facts.st_ino or facts.st_size < state["position"]:  # This is a new log.
+            state.update(file=facts.st_ino, position=0, first=None, is_cut=False, open={})
+        if facts.st_size == state["position"]:
             return
         file.seek(state["position"])
-        for line in file:
-            if not line.endswith(b"\n"):
-                return  # The agent still writes this line.
+        while True:
+            line = file.readline(LONGEST)
+            has_end = line.endswith(b"\n")
+            if not has_end and len(line) < LONGEST:
+                return  # This is the end, or the agent still writes this line.
             state["position"] += len(line)
-            if MARK in line or any(each in line for each in state["open"]):
+            is_whole, state["is_cut"] = has_end and not state["is_cut"], not has_end
+            if state["first"] is None:
+                state["first"] = first_time(line)
+            if is_whole and (b"thread" in line and MARK.search(line) or any(each in line for each in state["open"])):
                 yield from complete(line, state["open"], events)
             if time.monotonic() > until:
                 return
@@ -123,12 +133,10 @@ def complete(line, waiting, events):
     try:
         for kind, name, text, moment in events(json.loads(line)):
             key = str(name).encode()
-            if not isinstance(text, str):
-                continue
-            if kind == "call" and MARK in text.encode("utf-8", "replace"):
-                waiting[key] = text, moment
+            if kind == "call" and (start := shell.start_in(text)):
+                waiting[key] = start, moment
             elif kind == "result" and key in waiting:
                 found.append((*waiting.pop(key), moment, text))
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+    except Exception:  # Each version of an agent can have another form.
         pass
     return found

@@ -61,8 +61,8 @@ class AgentTest(unittest.TestCase):
 
     def calls(self, module, *sessions):
         """Give each new call, with the times as seconds of the test."""
-        return [(session, command, begin - ZERO, end - ZERO, output)
-                for session, command, begin, end, output in module.calls(sessions, self.memory, time.monotonic() + 60)]
+        return [(session, start.most, begin - ZERO, end - ZERO, output) for session in sessions for start, begin, end, output
+                in module.calls(session, self.memory.setdefault(session, {}), time.monotonic() + 60)]
 
 
 def terminal(pid, address="t1"):
@@ -123,6 +123,10 @@ class Pi(AgentTest):
         say("")
         say(ONE)
         self.assertTrue(pi.look())
+        for _ in range(100):  # Linux can leave a child out of its list while another child ends.
+            if process.pid not in pi.seen:
+                time.sleep(0.02)
+                pi.look()
         say("")
         self.assertEqual(pi.sessions([terminal(process.pid)]), {"t1": [ONE]})  # The command ended, and the session stays.
         pi.seen[process.pid] = 1, ONE  # Now the number is of another process.
@@ -130,17 +134,17 @@ class Pi(AgentTest):
 
     def test_a_call_and_its_result_come_from_the_log(self):
         self.log(ONE, self.call(5), self.call(5, "c2", "ls"), self.result(6, "c2", "no"), self.result(7))
-        self.assertEqual(self.calls(pi, ONE, TWO), [(ONE, START, 5, 7, "done")])
+        self.assertEqual(self.calls(pi, ONE, TWO), [(ONE, 1, 5, 7, "done")])
 
     def test_two_calls_in_one_message_each_have_their_own_result(self):
         both = self.call(5)
         both["message"]["content"] += [{**both["message"]["content"][1], "id": "c2"}, {**both["message"]["content"][1], "id": "c3", "arguments": {"command": "ls"}}]
         self.log(ONE, both, self.result(6, "c3", "no"), self.result(7, "c2", "two"), self.result(8, "c1", "one"))
-        self.assertEqual(self.calls(pi, ONE), [(ONE, START, 5, 7, "two"), (ONE, START, 5, 8, "one")])
+        self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 5, 7, "two"), (ONE, 1, 5, 8, "one")])
 
     def test_a_fork_does_not_have_the_calls_that_it_copied(self):
         self.log(ONE, self.call(5), self.result(7), self.call(20, "c2"), self.result(21, "c2"), begin=10)
-        self.assertEqual(self.calls(pi, ONE), [(ONE, START, 20, 21, "done")])
+        self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 20, 21, "done")])
 
     def test_each_read_goes_on_after_the_last_complete_line(self):
         path = self.log(ONE, self.call(5))
@@ -149,9 +153,9 @@ class Pi(AgentTest):
         self.write(path, line[:30], mode="a")
         self.assertEqual(self.calls(pi, ONE), [])
         self.write(path, line[30:], mode="a")
-        self.assertEqual(self.calls(pi, ONE), [(ONE, START, 5, 7, "done")])
+        self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 5, 7, "done")])
         self.write(path, self.call(8, "c2"), self.result(9, "c2"), mode="a")
-        self.assertEqual(self.calls(pi, ONE), [(ONE, START, 8, 9, "done")])
+        self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 8, 9, "done")])
 
     def test_a_log_with_an_unknown_form_gives_no_call_and_no_error(self):
         call, result = self.call(5), self.result(7)
@@ -161,11 +165,40 @@ class Pi(AgentTest):
             with self.subTest(rows=rows):
                 self.memory = {}
                 self.log(ONE, *rows, self.call(8, "c2"), self.result(9, "c2"))
-                self.assertEqual(self.calls(pi, ONE), [(ONE, START, 8, 9, "done")])  # The good lines still count.
+                self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 8, 9, "done")])  # The good lines still count.
+
+    def test_a_new_log_in_the_same_place_is_read_from_its_start_and_with_its_own_time(self):
+        path = self.log(ONE, self.call(5), self.result(7), self.call(8, "c2"), self.result(9, "c2"), {})
+        self.assertEqual(len(self.calls(pi, ONE)), 2)
+        for write in (lambda *rows: self.log(ONE, *rows, begin=10), lambda *rows: os.replace(self.log(TWO, *rows, *[{}] * 99, begin=10), path)):
+            write(self.call(2), self.result(3), self.call(11, "c4"), self.result(12, "c4"))
+            self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 11, 12, "done")])
+
+    def test_a_very_long_line_is_not_read_and_the_lines_after_it_are(self):
+        path = self.log(ONE, self.call(5), "x" * 9_000)
+        with unittest.mock.patch.object(logs, "LONGEST", 1000):
+            for rest in ("", "", "y" * 2_500 + json.dumps(self.result(6, text="no")) + "\n"):
+                self.write(path, rest, mode="a")
+                self.assertEqual(self.calls(pi, ONE), [])
+                self.assertLess(os.path.getsize(path) - self.memory[ONE]["position"], 1000)  # The next read does not see these again.
+            self.write(path, "y" * 3000, self.result(6, text="no"), self.result(7), mode="a")  # The last part of the long line looks like a line.
+            self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 5, 7, "done")])
+
+    def test_an_open_call_keeps_no_text_of_its_command(self):
+        self.log(ONE, self.call(5, command=f"{START} # private text"))
+        self.assertEqual(self.calls(pi, ONE), [])
+        (start, _), = self.memory[ONE]["open"].values()
+        self.assertEqual(vars(start), {"most": 1, "waits": False, "known": set()})
+        self.write(self.memory[ONE]["path"], self.result(7), mode="a")
+        self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 5, 7, "done")])
+
+    def test_a_command_in_more_than_one_line_counts(self):
+        self.log(ONE, self.call(5, command="t3 thread \\\n  start . hi"), self.result(7))
+        self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 5, 7, "done")])
 
     def test_a_long_log_does_not_take_all_the_time_of_a_read(self):
         self.log(ONE, *[self.call(5, f"c{each}") for each in range(50)], *[self.result(7, f"c{each}") for each in range(50)])
-        self.assertEqual(list(pi.calls([ONE], self.memory, time.monotonic())), [])
+        self.assertEqual(list(pi.calls(ONE, self.memory.setdefault(ONE, {}), time.monotonic())), [])
         self.assertEqual(len(self.calls(pi, ONE)), 50)  # The next read goes on, and misses nothing.
 
 
@@ -191,20 +224,21 @@ class Claude(AgentTest):
     def test_the_file_of_an_earlier_process_with_the_same_number_gives_nothing(self):
         self.register(os.getpid(), ONE, updated=1000)
         self.assertEqual(claude.sessions([terminal(os.getpid())]), {})
-        self.write(f"sessions/{os.getpid()}.json", "[]")
-        self.assertEqual(claude.sessions([terminal(os.getpid())]), {})
+        for strange in ([], {"pid": os.getpid(), "sessionId": ONE, "updatedAt": 10 ** 500}):
+            self.write(f"sessions/{os.getpid()}.json", strange)
+            self.assertEqual(claude.sessions([terminal(os.getpid())]), {})
 
     def test_a_call_comes_from_the_log_of_the_session_and_of_its_subagents(self):
         self.write(f"projects/-work/{ONE}.jsonl", {"type": "user", "message": {"content": START}}, self.call(5), self.result(7))
         self.write(f"projects/-work/{ONE}/subagents/agent-a.jsonl", self.call(8, "c2"), self.result(9, "c2"))
-        self.assertEqual(self.calls(claude, ONE, TWO), [(ONE, START, 5, 7, "done"), (ONE, START, 8, 9, "done")])
+        self.assertEqual(self.calls(claude, ONE, TWO), [(ONE, 1, 5, 7, "done"), (ONE, 1, 8, 9, "done")])
 
     def test_a_fork_does_not_have_the_calls_that_it_copied(self):
         # `claude --resume ONE --fork-session` marks only the call. `/branch` marks both lines.
         self.write(f"projects/-work/{TWO}.jsonl", self.call(5, session=TWO, requestSessionId=ONE), self.result(7, session=TWO),
                    self.call(5, "c2", session=TWO, forkedFrom={"sessionId": ONE}), self.result(7, "c2", session=TWO, forkedFrom={"sessionId": ONE}),
                    self.call(8, "c3", session=TWO), self.result(9, "c3", session=TWO))
-        self.assertEqual(self.calls(claude, TWO), [(TWO, START, 8, 9, "done")])
+        self.assertEqual(self.calls(claude, TWO), [(TWO, 1, 8, 9, "done")])
 
 
 class Codex(AgentTest):
@@ -237,8 +271,7 @@ class Codex(AgentTest):
 
     def test_a_command_comes_from_its_line_in_the_log(self):
         codex.paths[ONE] = self.log(ONE, {"type": "response_item", "payload": {"type": "function_call", "arguments": START}}, self.command(5, 30))
-        (session, command, *rest), = self.calls(codex, ONE)
-        self.assertEqual((session, command, rest), (ONE, "/bin/zsh -lc 't3 thread start . hi'", [5, 30, "done"]))
+        self.assertEqual(self.calls(codex, ONE), [(ONE, 1, 5, 30, "done")])
 
     def test_a_fork_does_not_have_the_commands_that_it_copied(self):
         codex.paths[TWO] = self.log(TWO, self.command(5, 7, ONE), self.command(8, 9, TWO, "c2"))
@@ -270,28 +303,33 @@ class Hermes(AgentTest):
         self.call(5)
         self.assertEqual(self.calls(hermes, "s1"), [])
         self.result(7)
-        self.assertEqual(self.calls(hermes, "s1"), [("s1", START, 5, 7, "done")])
+        self.assertEqual(self.calls(hermes, "s1"), [("s1", 1, 5, 7, "done")])
         self.assertEqual(self.calls(hermes, "s1"), [])
 
     def test_a_branch_does_not_have_the_calls_that_it_copied(self):
         for second, name in (5, "c1"), (12, "c2"):
             self.call(second, name, "s2")
             self.result(second + 1, name, "s2")
-        self.assertEqual(self.calls(hermes, "s2"), [("s2", START, 12, 13, "done")])
+        self.assertEqual(self.calls(hermes, "s2"), [("s2", 1, 12, 13, "done")])
 
     def test_a_message_with_an_unknown_form_gives_no_call_and_no_error(self):
         self.call(5, "c1", arguments='"t3 thread start"')
         self.call(5, "c2", tool="write_file")
         self.call(5, "c3")
         self.call(5, "c4")
+        self.call(5, ["no name"])
         for name, content in ("c1", None), ("c2", None), ("c3", "[]"), ("c4", None):
             self.result(6, name, content=content or '{"output": "done"}')
-        self.assertEqual(self.calls(hermes, "s1"), [("s1", START, 5, 6, "done")])
+        self.assertEqual(self.calls(hermes, "s1"), [("s1", 1, 5, 6, None), ("s1", 1, 5, 6, "done")])
 
     def test_the_command_that_herdr_keeps_comes_first(self):
         self.resume(os.getpid(), ["/opt/hermes", "-p", "default", "--cli", "--resume", "s2"])
         given = {**terminal(os.getpid()), "argv": ["hermes", "--resume", "s1"]}
         self.assertEqual(hermes.sessions([given]), {"t1": ["s2"]})
+        self.resume(os.getpid(), "hermes --resume s1")  # An unknown form.
+        self.assertEqual(hermes.sessions([given]), {})
+        self.resume(os.getpid(), None)  # The session ended, and the option still has its first value.
+        self.assertEqual(hermes.sessions([given]), {})
 
 
 if __name__ == "__main__":

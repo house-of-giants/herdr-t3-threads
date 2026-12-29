@@ -585,8 +585,8 @@ def earlier_in(terminals, folder):
     for path in glob.glob(os.path.join(glob.escape(os.path.dirname(folder)), "sidebar-*", "lock")):
         terminal = terminals.get(owner_of(path))
         words = described(terminal)["argv"] if terminal else []
-        # This version runs `sidebar.py tab` in a terminal. The first version had no such word.
-        if any(word.endswith("sidebar.py") and after != "tab" for word, after in zip(words, [*words[1:], ""])):
+        # This version runs `sidebar.py tab` or `sidebar.py run` in a terminal. The first version had only options.
+        if any(word.endswith("sidebar.py") and after[:1] in ("", "-") for word, after in zip(words, [*words[1:], ""])):
             return terminal["address"]
     return None
 
@@ -709,7 +709,13 @@ def run(core, sidebar, status, options, folder, lock):
             terminals = core.terminals()
             sidebar.notice_ends(terminals)
             document = reads.read([described(each) for each in terminals.values()], core.until, look)
+            before, terminals = terminals, core.terminals()
+            sidebar.notice_ends(terminals)
             active, problem, good = document.get("threads", []), problem_of(document), time.monotonic()
+            for thread in active:
+                # The read was about the agents before it. If another one took the terminal, the next read knows more.
+                if agent_in(before.get(thread["agent"], {})) != agent_in(terminals.get(thread["agent"], {})):
+                    thread["agent"] = None
             if problem:
                 sidebar.clear()
             else:

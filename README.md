@@ -115,7 +115,7 @@ T3 Code does not store which program started a thread. This program has two ways
 
 Ask the agent for a T3 Code thread, and the thread shows below it. The program finds the agent in the agent's own session log. It takes an agent only if one command in the log has all of these:
 
-1. The command runs `t3 thread start`.
+1. The command runs `t3 thread start`, and nothing else that can print the id of a thread.
 2. The output of the same command has the id of the thread.
 3. T3 Code created the thread while this command ran.
 
@@ -125,10 +125,11 @@ These threads have no certain proof, and so no agent:
 
 - **Codex with its shared background server.** A Codex that you installed by itself can use one server for all its tabs, and nothing tells which tab has which session. Start it with `codex --no-daemon`. Herdr does that when it starts Codex. With the server, do not use `record.py` without options either, because the server gives each command the terminal of the tab that started the server.
 - **A command in the background**, for example `run_in_background` of Claude Code, or a command that Claude Code moves to the background because it needs too long. The output is then not the result of the command.
+- **A start together with a command that can print other thread ids**, for example `t3 thread start …; t3 thread list` or `t3 thread start … || cat notes.txt` as one command. The start can fail, and the id in the output is then of another thread. The program knows some common commands that are fine, such as `cd`, `echo`, `git status`, `jq` and `tail` on the output of the start, and a short `python3 -c` that only reads JSON. With any other command in the same call, the thread has no agent.
 - **A start in a script file.** The log has only the name of the script.
 - **A thread that an agent starts with the MCP tools of T3 Code**, and not with the command `t3`.
-- **Pi with an older herdr-core.** Since herdr-core 0.1.23, Herdr knows the session of Pi. With 0.1.14, the program can see it only while Pi runs a command, and only on Linux. After `/new` or a resume, the threads of Pi thus have no agent until its next command that needs a quarter of a second. `t3 thread start` needs longer than that. The panel does not know the session of Pi there.
-- **Hermes Agent after `/branch` with an older herdr-core.** The program knows the new session after the next start, `/new` or `/resume`.
+- **Pi with an older herdr-core.** Since herdr-core 0.1.23, Herdr knows the session of Pi. With 0.1.14, the program can see it only while Pi runs a command, and only on Linux. After a start, a thread of Pi has no agent until Pi runs a command that needs a quarter of a second. After `/new`, the threads of the earlier session stay below Pi until then. `t3 thread start` needs longer than that. The panel does not know the session of Pi there.
+- **Hermes Agent after `/branch` with an older herdr-core.** The threads of the earlier session stay below the agent until the next start, `/new` or `/resume`, and the new ones have no agent until then.
 
 If a session is open in two tabs, its threads have no agent until you close one of them. After `/new` or `/clear`, the threads of the earlier session have no agent until you resume that session.
 
@@ -183,9 +184,9 @@ A session works for `pi`, `claude-code`, `codex` and `hermes`. All other agents 
 Write one small file like `pi.py`, with two functions, and add one line to `AGENTS` in `threads.py`:
 
 - `sessions(terminals)` gives the session of each terminal with this agent. Leave a terminal out if its session is not certain.
-- `calls(sessions, memory, until)` gives the new commands of these sessions, each with its start, its end and its output.
+- `calls(session, memory, until)` gives the new commands of a session that can start a thread, each with its start, its end and its output.
 
-`logs.py` has the parts that most logs need. For the panel, add the name of the file to `SOURCES` in `main.js`. If `sessions` needs the arguments of the program, add the agent to `WITH_SESSIONS` in `model.js` too.
+`logs.py` has the parts that most logs need, and `shell.py` finds the start in a command. For the panel, add the name of the file to `SOURCES` in `main.js`. If `sessions` needs the arguments of the program, add the agent to `WITH_SESSIONS` in `model.js` too.
 
 ## The panel (optional)
 
@@ -220,7 +221,7 @@ With T3 Code on the same computer and in its default directory, there is nothing
 
 With 50 threads, all of it together used about 45 MB of memory, and the program 20 MB of that. The rows use GNU `cat`. Ubuntu 26.04 has it under the name `gnucat`, and its own `cat` needs ten times the memory. The programs and herdr-core used less than 1% of one processor core.
 
-The detection reads only the logs of agents that run now. It reads each log one time and then only what is new, with a limit of about half a second of work every 5 seconds. With 50 threads and 800 MB of old logs of four agents, it used 0.6 seconds of processor time after the start, in two reads. After that, a read needed about 1 millisecond.
+The detection reads only the logs of agents that run now. It reads each log one time and then only what is new, with a limit of about half a second of work every 5 seconds. It does not read a line of more than 4 MB. With 50 threads and 800 MB of old logs of four agents, it used about half a second of processor time after the start. After that, a read needed about 2 milliseconds.
 
 `record.py` asks `hc` for the start of a terminal, and writes one file.
 
@@ -228,7 +229,7 @@ The panel starts `python3` every 5 seconds, and only while the window is visible
 
 Both read these files and write to none of them:
 
-- `userdata/statev2.sqlite` in the T3 Code data directory, in read-only mode. This gives thread titles, project names, statuses and times. The program does not read messages or login data of T3 Code. While T3 Code is stopped, SQLite can create its two helper files, `-shm` and `-wal`, beside the database. T3 Code makes the same files when it runs.
+- `userdata/statev2.sqlite` in the T3 Code data directory, in read-only mode. This gives thread titles, project names, statuses and times. The program does not read messages or login data of T3 Code. While T3 Code is stopped, SQLite can create its two helper files, `-shm` and `-wal`, beside the database. T3 Code makes the same files when it runs. The same is true for `state.db` of Hermes.
 - `environment-id`, `server-runtime.json` and `desktop-host-scope` in the same directory. A link needs the first two, and the third one tells if you use the desktop app. The process number in the second file tells if T3 Code runs. After a crash another program can have this number, so the program also looks at the start time of that process. If the time does not show that it is T3 Code, it must have the database open.
 - The records in `~/.local/state/herdr-t3-threads`.
 - To know which session a terminal has: `herdr-core/*/terminals.json` in `~/.local/state`, the state of herdr-core. For Claude Code, `~/.claude/sessions`. For Codex, the names of its open files. For Pi with an older herdr-core, `PI_SESSION_ID` in the environment of the commands that Pi runs. For Hermes, `~/.hermes/terminal-sessions` and the links between sessions in `~/.hermes/state.db`.

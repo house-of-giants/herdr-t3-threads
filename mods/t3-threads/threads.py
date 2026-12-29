@@ -62,6 +62,18 @@ def agent_of(record, terminals, sessions):
     return None
 
 
+def sessions_of(file, terminals, is_named):
+    """Give {address: [session ids]} for the terminals of one agent. If its files have an unknown form, no session is known."""
+    try:
+        return {address: ids for address, ids in file.sessions(terminals).items() if all(isinstance(each, str) for each in ids)}
+    except (OSError, subprocess.SubprocessError):
+        if is_named:
+            raise  # A thread has a session of this agent. Its row stays until the next read.
+        return {}
+    except Exception:
+        return {}
+
+
 def read(data, terminals, finder=None):
     """Give the document of reader.py, with an `agent` in each thread. A record of record.py comes before a found agent."""
     data = os.path.expanduser(data or os.environ.get("T3CODE_HOME") or "~/.t3")
@@ -69,7 +81,7 @@ def read(data, terminals, finder=None):
     threads = document.get("threads", [])
     named = {SAME.get(each["agent"], each["agent"]) for thread in threads
              if (each := thread["record"] or thread["found"]) and each["session"]}
-    sessions = {agent: file.sessions([each for each in terminals if SAME.get(each["agent"], each["agent"]) == agent and each["pid"]])
+    sessions = {agent: sessions_of(file, [each for each in terminals if SAME.get(each["agent"], each["agent"]) == agent and each["pid"]], agent in named)
                 for agent, file in AGENTS.items() if finder or agent in named}
     if finder and document["state"] == "ok":
         finder.update(threads, sessions)

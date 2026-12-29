@@ -20,7 +20,7 @@ def session_of(pid):
         # A file that is older than the process is from an earlier process with the same number.
         if process and facts["pid"] == pid and facts["updatedAt"] / 1000 >= process[1] and logs.SESSION.fullmatch(facts["sessionId"]):
             return facts["sessionId"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except Exception:  # The file is not there, or it has another form.
         pass
     return None
 
@@ -31,26 +31,22 @@ def sessions(terminals):
     return {address: [session] for address, session in found.items() if session}
 
 
-def calls(sessions, memory, until):
-    """Give each new complete call of these sessions and their subagents, as (session, command, begin, end, output)."""
-    for session in sessions:
-        def events(row):
-            # `/branch` and `--fork-session` copy the calls of the first session. A copy has the id of that session.
-            if row["type"] not in ("assistant", "user") or row["sessionId"] != session \
-                    or row.get("requestSessionId", session) != session or row.get("forkedFrom"):
-                return
-            for block in row["message"]["content"]:
-                if block["type"] == "tool_use" and block["name"] == "Bash":
-                    yield "call", block["id"], block["input"]["command"], logs.seconds(row["timestamp"])
-                elif block["type"] == "tool_result":
-                    yield "result", block["tool_use_id"], logs.text_of(block["content"]), logs.seconds(row["timestamp"])
+def calls(session, memory, until):
+    """Give each new complete call of a session and its subagents that can start a thread, in the form of logs.py."""
+    def events(row):
+        # `/branch` and `--fork-session` copy the calls of the first session. A copy has the id of that session.
+        if row["type"] not in ("assistant", "user") or row["sessionId"] != session \
+                or row.get("requestSessionId", session) != session or row.get("forkedFrom"):
+            return
+        for block in row["message"]["content"]:
+            if block["type"] == "tool_use" and block["name"] == "Bash":
+                yield "call", block["id"], block["input"]["command"], logs.seconds(row["timestamp"])
+            elif block["type"] == "tool_result":
+                yield "result", block["tool_use_id"], logs.text_of(block["content"]), logs.seconds(row["timestamp"])
 
-        if session not in memory:
-            path = next(glob.iglob(os.path.join(glob.escape(home()), "projects", "*", f"{glob.escape(session)}.jsonl")), None)
-            if not path:
-                continue
-            memory[session] = path
-        folder = glob.escape(memory[session][:-len(".jsonl")])
-        for path in [memory[session], *glob.iglob(os.path.join(folder, "subagents", "**", "*.jsonl"), recursive=True)]:
-            for call in logs.calls(path, memory, events, until):
-                yield (session, *call)
+    path = memory.get("path") or next(glob.iglob(os.path.join(glob.escape(home()), "projects", "*", f"{glob.escape(session)}.jsonl")), None)
+    if path:
+        memory["path"] = path
+        folder = glob.escape(path[:-len(".jsonl")])
+        for each in [path, *glob.iglob(os.path.join(folder, "subagents", "**", "*.jsonl"), recursive=True)]:
+            yield from logs.calls(each, memory.setdefault(("log", each), {}), events, until)

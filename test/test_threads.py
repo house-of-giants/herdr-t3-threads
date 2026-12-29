@@ -107,5 +107,20 @@ def open_text(name):
         return file.read()
 
 
+class Sessions(unittest.TestCase):
+    def test_an_agent_whose_sessions_cannot_be_read_has_none(self):
+        class Agent:
+            def sessions(self, terminals):
+                if isinstance(self.answer, Exception):
+                    raise self.answer
+                return self.answer
+
+        agent = Agent()
+        for agent.answer, sessions in (({"t1": ["s1"], "t2": [{"bad": 1}], "t3": [7]}, {"t1": ["s1"]}), (TypeError(), {}), (FileNotFoundError(), {})):
+            self.assertEqual(threads.sessions_of(agent, [], False), sessions)
+        with self.assertRaises(FileNotFoundError):  # A thread needs this agent now. The read fails, and its row stays a moment.
+            threads.sessions_of(agent, [], True)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import math
 import os
 import sys
 import tempfile
@@ -11,13 +12,16 @@ from test_reader import MOD
 
 sys.path.insert(0, MOD)
 import finder  # noqa: E402
+import shell  # noqa: E402
 
 A, B, C = (f"mcp:{digit * 8}-aaaa-4aaa-8aaa-aaaaaaaaaaaa" for digit in "123")
 START = 't3 thread start . "Fix it"'
 
 
-def is_start(command):
-    return [words[:2] for words in finder.t3_commands(command)].count(["thread", "start"])
+def most_in(command):
+    """Give the largest number of threads of a command, or 0 if its output is no proof."""
+    start = shell.start_in(command)
+    return start.most if start else 0
 
 
 class Command(unittest.TestCase):
@@ -27,31 +31,68 @@ class Command(unittest.TestCase):
                         "T3=~/bin/t3; $T3 thread start . hi", '"${T3_BIN}" thread start . hi', "npx -y t3@latest thread start . hi",
                         f"T3CODE_HOME=/x timeout 60 {START}", f"for each in a b; do {START}; done", f"if true; then {START}; fi",
                         f"bash -lc '{START}'", "t3 thread start . - <<'EOF'\nDon't stop (yet\nEOF", "t3 thread \\\n  start . hi",
-                        f"cat <<-X\nhello\n\tX\n{START}", f"# Don't wait\n{START}", f"echo 'a b' | xargs -n 1 {START}", f"{START} 2>&1 | tail -1"):
+                        f"cat <<-X\nhello\n\tX\n{START}", f"# Don't wait\n{START}", f"echo 'a b' | xargs -n 1 {START}", f"{START} 2>&1 | tail -1",
+                        f"cat > /tmp/p.md <<'EOF'\nUse `x` and $(y)\nEOF\n{START} \"$(cat /tmp/p.md)\"", f"t3 --version; t3 project list && {START}",
+                        "t3 thread start . - <<EOF\nIt is $(date)\nEOF", f"{START} --json 2>/dev/null | jq -r '.threadId'", f"{START} | cut -d ' ' -f 2",
+                        f"{START} | sed 's/^Thread //'", f"{START} | sed -n '1p'", f"date +%s; {START}", f"echo 'a < b'; {START}",
+                        f"{START} --json | python3 -c \"import json, sys; print(json.load(sys.stdin)['threadId'])\"",
+                        "t3 thread start . 'Support x << EOF'", f"echo $'it\\'s'; {START}", f"T3=$(ls -d ~/x/*/t3 | tail -n 1); {START} > /dev/null"):
             with self.subTest(command):
-                self.assertEqual(is_start(command), 1)
+                self.assertGreaterEqual(most_in(command), 1)
 
     def test_the_words_in_a_text_or_in_another_command_do_not_count(self):
-        for command in ("echo 't3 thread start . hi'", 'grep -r "t3 thread start" .', "t3 thread list # t3 thread start",
+        for command in ("echo 't3 thread start . hi'", 'grep "t3 thread start"', "true # t3 thread start",
                         f"cat > notes.md <<EOF\n{START}\nEOF", f"cat <<-'X' <<Y\n{START}\n\tX\n{START}\nY", "t3 thread send start hi",
-                        "t3 thread list", "mt3 thread start", "echo t3 thread start", f"git commit -m 'a\n{START}\n'", "'t3 thread start"):
+                        "t3 thread list", "mt3 thread start", "echo t3 thread start", f"echo 'a\n{START}\n'", "'t3 thread start",
+                        f"cat <<\\EOF\n{START}\nEOF", f"cat <<E'O F'\n{START}\nEO F", f"echo $'it\\'s\n{START}'",
+                        "cmd=(t3 thread start . hi)", "t3 thread start . 'hi"):
             with self.subTest(command):
-                self.assertEqual(is_start(command), 0)
+                self.assertEqual(most_in(command), 0)
+
+    def test_a_start_with_a_command_that_can_print_the_id_of_another_thread_is_no_proof(self):
+        for other in ("t3 thread list", "t3 --json thread list", "$T3 list", "$BIN thread list", "echo $(t3 thread show x)", 'bash -c "t3 thread list"',
+                      "eval 't3 thread list'", "echo $'it\\'s'; t3 thread list", "timeout -s KILL 5 t3 thread list", "echo x | xargs -I {} t3 thread list",
+                      "ssh box t3 thread list", "sqlite3 t3.sqlite 'select thread_id from threads'", "./list.sh", "bash list.sh", "cat ids", "cat <ids", "cat<ids",
+                      "head -n 1 ids", "sed -n p ids", "jq . ids", "jq -n --slurpfile a ids '$a'", "grep -r mcp", "grep -rh mcp", "grep -f ids", "echo ids | xargs cat", "echo ids | xargs -n 1 head -n 1", "for a in b; do cat; done < ids", "{ cat; } < ids",
+                      "sh -c cat < ids", "head -n1<ids", "for a in b; do cat; done 0<ids", "date -f ids", "echo | sed '1r ids'", "echo | sed 's/a/b/;1e t3 thread list'", "echo | sed 's/.*/t3 thread list/e'",
+                      "jq -n 'import \"ids\" as $a; $a'", "cut -f *", "grep --rec mcp", "grep --file=ids", "wc --files0-from=ids", 'echo "x; t3 thread list', "tr a a <ids",
+                      "echo $(<ids)", "cat <<X\n$(t3 thread list)\nX", "cat <(t3 thread list)", "git log", "python3 list.py", "f() { t3 thread list; }; f",
+                      "python3 -c 'print(open(\"ids\").read())'", "python3 -c 'import os; os.system(\"t3 thread list\")'"):
+            for command in (f"{START}; {other}", f"false && {START} || {other}", f"{other}\n{START}"):
+                with self.subTest(command):
+                    self.assertEqual(most_in(command), 0)
+
+    def test_the_number_of_threads_that_a_command_can_start(self):
+        self.assertEqual([most_in(each) for each in (START, f"{START}; {START}", f"for each in a b; do {START}; done")], [1, 2, math.inf])
+
+    def test_a_long_command_takes_no_long_time(self):
+        begin = time.process_time()
+        for part in ("A=1 ", "# x\n", "\\x", "$(", "'x'", "<<A ", "x=$(y) ", "(", "a ", "$(echo ", ">x "):
+            shell.start_in(part * (shell.LONGEST // len(part) - 10) + START)
+        self.assertLess(time.process_time() - begin, 5)
+        self.assertEqual(most_in("A=1 " * shell.LONGEST + START), 0)
 
 
 class Output(unittest.TestCase):
-    def test_a_command_that_only_starts_can_print_the_id_in_each_form(self):
-        for output in (A, f"Started {A}.", f"id={A}", f"id:{A}", f"Thread {A}\nok", json.dumps({"threadId": A, "projectId": "p", "runId": "r"})):
-            with self.subTest(output):
-                self.assertIn(A, finder.started_in(START, output)[0])
-        self.assertNotIn(A, finder.started_in(START, f"{A}-2 run:{A.replace(':', '%3A')}")[0])
+    def ids(self, command, output):
+        return shell.start_in(command).ids_in(output)
 
-    def test_a_command_that_also_lists_gives_only_the_ids_in_the_forms_of_start(self):
-        command = f"{START}; t3 thread list; t3 thread list --json"
-        output = "\n".join([A, f"{B}  idle  Another thread", json.dumps([{"threadId": C, "projectId": "p", "title": "x"}])])
-        self.assertEqual(finder.started_in(command, output), ({A}, 1))
-        both = json.dumps({"threadId": A, "projectId": "p", "runId": "r"}) + "\n" + json.dumps({"threadId": B, "runId": "r"}, indent=1)
-        self.assertEqual(finder.started_in(command, both), ({A, B}, 1))
+    def test_the_id_counts_in_each_form_that_a_start_can_have(self):
+        for output in (A, f"Started {A}.", f"id={A}", f"id:{A}", f"Thread {A}\nok", json.dumps({"threadId": A, "projectId": B[4:], "runId": "r"})):
+            with self.subTest(output):
+                self.assertEqual(self.ids(START, output), {A})
+        self.assertEqual(self.ids(START, f"{A}-2 run:{A.replace(':', '%3A')}"), set())
+
+    def test_an_id_that_the_agent_wrote_in_its_command_does_not_count(self):
+        self.assertEqual(self.ids(f"{START} 'Go on with {B}'; echo 'related: {B}'", f"{A}\nrelated: {B}"), {A})
+
+    def test_with_wait_only_the_first_id_counts_and_not_one_in_the_reply(self):
+        for output in (f"Thread {A}\nDone. I launched {B}.", json.dumps({"threadId": A, "runId": "r", "status": "completed", "reply": f"I launched {B}."})):
+            with self.subTest(output):
+                self.assertEqual(self.ids(f"{START} --wait", output), {A})
+        self.assertEqual(self.ids(f"{START} --wait", f"I launched {B}."), set())
+        for command in (f"{START} --wait | tail -n 1", f"{START} --wait; {START}", f"for each in a b; do {START} --wait; done"):
+            self.assertEqual(most_in(command), 0, command)
 
 
 class Agents:
@@ -60,11 +101,14 @@ class Agents:
     def __init__(self):
         self.new, self.error = [], None
 
-    def calls(self, sessions, memory, until):
+    def calls(self, session, memory, until):
         if self.error:
             raise self.error
-        new, self.new = self.new, []
-        yield from (each for each in new if each[0] in sessions)
+        new = [each for each in self.new if each[0] == session]
+        self.new = [each for each in self.new if each[0] != session]
+        for _, command, *rest in new:
+            if shell.start_in(command):
+                yield (shell.start_in(command), *rest)
 
 
 class Owner(unittest.TestCase):
@@ -99,15 +143,23 @@ class Owner(unittest.TestCase):
 
     def test_an_id_that_an_agent_read_listed_or_wrote_to_is_no_proof(self):
         self.pi.new = [self.call("s1", f"t3 thread {words}", f"{A}  idle  Fix it") for words in ("list", f"show {A}", f"send {A} start")]
-        self.pi.new += [self.call("s1", f"{START}; t3 thread list | cut -d' ' -f1", f"{B}\n{A}", 20, 22)]
-        self.assertEqual(self.owners({A: 11, B: 21}), {A: None, B: ("pi", "s1")})
+        self.pi.new += [self.call("s1", START, A.replace("mcp:", "mcp%3A") + f" {A}-2")]
+        self.assertEqual(self.owners({A: 11}), {A: None})
 
-    def test_a_list_of_a_thread_that_another_program_started_in_the_same_second_is_no_proof(self):
-        self.pi.new = [self.call("s1", f"{START}; t3 thread list | cut -d' ' -f1", f"{A}\n{B}")]
+    def test_more_threads_than_the_call_can_start_give_no_owner(self):
+        self.pi.new = [self.call("s1", START, f"{A}\n{B}")]
         self.assertEqual(self.owners({A: 11, B: 11}), {A: None, B: None})
+        self.assertEqual(self.owners({B: 11}), {B: None})  # The thread that the call started can be the one that left the list.
+        self.start()
+        self.pi.new = [self.call("s1", START, f"{A}\n{B}")]
+        self.assertEqual(self.owners({A: 11, B: 20}), {A: ("pi", "s1"), B: None})
+
+    def test_json_with_the_ids_of_other_things_gives_the_owner(self):
+        self.pi.new = [self.call("s1", START, json.dumps({"threadId": A, "projectId": B[4:], "runId": f"run:{C[4:]}"}))]
+        self.assertEqual(self.owners({A: 11}), {A: ("pi", "s1")})
 
     def test_a_thread_that_t3_made_before_or_after_the_call_is_no_proof(self):
-        self.pi.new = [self.call("s1", START, f"{A} {B} {C}")]
+        self.pi.new = [self.call("s1", f"{START}; {START}", f"{A} {B} {C}")]
         self.assertEqual(self.owners({A: 8, B: 11, C: 14}), {A: None, B: ("pi", "s1"), C: None})
 
     def test_two_possible_owners_give_no_owner_also_when_the_second_one_comes_later(self):
@@ -119,10 +171,6 @@ class Owner(unittest.TestCase):
         self.start()
         self.codex.new = [self.call("s2", START, A)]  # The first agent does not run now, so only this log is read.
         self.assertEqual(self.owners({A: 11}, pi=()), {A: finder.NOBODY})
-
-    def test_a_thread_of_another_program_is_no_proof_when_the_started_one_left_the_list(self):
-        self.pi.new = [self.call("s1", f"{START}; t3 thread list | cut -d' ' -f1", f"{A}\n{B}")]
-        self.assertEqual(self.owners({B: 11}), {B: None})
 
     def test_a_thread_without_a_known_time_has_no_owner(self):
         self.pi.new = [self.call("s1", START, A)]
@@ -136,11 +184,22 @@ class Owner(unittest.TestCase):
         self.assertEqual(self.owners({A: 11}), {A: ("pi", "s1")})
 
     def test_a_new_start_of_the_program_keeps_the_owner_and_a_thread_that_left_leaves_no_file(self):
-        self.pi.new = [self.call("s1", START, f"{A} {B}")]
+        self.pi.new = [self.call("s1", f"{START}; {START}", f"{A} {B}")]
         self.owners({A: 11, B: 11})
         self.start()
         self.assertEqual(self.owners({A: 11}), {A: ("pi", "s1")})
         self.assertEqual([self.saved(A)["session"], self.saved(B)], ["s1", None])
+
+    def test_a_call_with_a_strange_time_or_output_gives_no_owner_and_the_next_one_counts(self):
+        good = self.call("s1", START, A)
+        self.pi.new = [(*good[:2], "bad", good[3], A), (*good[:3], None, A), (*good[:4], ["x"]), self.call("s1", START, B)]
+        self.assertEqual(self.owners({A: 11, B: 11}), {A: None, B: ("pi", "s1")})
+
+    def test_nothing_of_a_closed_session_stays_but_its_owner(self):
+        self.pi.new = [self.call("s1", START, A)]
+        self.owners({A: 11})
+        self.assertEqual(self.owners({A: 11}, pi=(), codex=()), {A: ("pi", "s1")})
+        self.assertEqual(self.finder.sessions, {})
 
     def test_an_error_in_the_log_of_one_agent_ends_nothing_and_prints_nothing(self):
         self.codex.error = KeyError("private text")

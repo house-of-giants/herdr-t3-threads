@@ -158,10 +158,10 @@ class SidebarTest(ReaderTest):
             time.sleep(0.02)
         self.assertEqual(found, expected)
 
-    def reads(self, count=3):
-        """Wait until the program asked for the terminals some more times."""
+    def reads(self, count=3, fail=False):
+        """Wait for some more reads of the program. A read that fails asks for the terminals one time, and a good one two times."""
         lists = lambda: sum(method == "terminal.list" for method, _ in self.core.calls)
-        wanted = lists() + count
+        wanted = lists() + (count if fail else 2 * count)
         self.until(True, lambda: lists() >= wanted)
 
     def started(self, *thread_ids):
@@ -401,6 +401,36 @@ class Detection(SidebarTest):
         second = self.claude("s1", "true", "")  # The log of the session is not important any more.
         self.until([second], self.parents)
 
+    def test_a_slow_read_does_not_put_the_row_below_the_agent_that_took_the_terminal(self):
+        agent = self.claude("s1")
+        mark = os.path.join(self.home, "slow")
+        slow = ("import os, time; read = sidebar.threads.read; sidebar.threads.read = lambda *given: "
+                f"(read(*given), os.path.exists({mark!r}) and (os.rename({mark!r}, {mark + '-2'!r}), time.sleep(2.5)))[0]; ")
+        self.start_program(code=PROGRAM.replace("sys.exit(", f"sidebar.OLD = 30; {slow}sys.exit("))
+        self.until([agent], self.parents)
+        open(mark, "w").close()
+        self.until(True, lambda: os.path.exists(mark + "-2"))
+        self.core.live[agent].output += b"\x1b]7501;state=idle:app=codex\x1b\\"
+        self.until([], self.parents, seconds=2)
+        end = time.monotonic() + 2.5
+        while time.monotonic() < end:
+            self.assertEqual(self.parents(), [])
+            time.sleep(0.01)
+
+    def test_a_strange_state_of_an_agent_or_of_herdr_changes_nothing_for_the_other_agents(self):
+        good, bad = self.claude("s1"), self.claude("s2", "t3 thread list")
+        self.write(f"sessions/{self.core.live[bad].program.pid}.json", {"pid": self.core.live[bad].program.pid, "sessionId": "s2", "updatedAt": 10 ** 400})
+        strange = self.core.agent("hermes"), self.core.agent("pi")
+        words = {str(self.core.live[each].program.pid): {"record": {"owner": {"start": 1}, "argv": 7}} for each in strange}
+        for name, text in ("one", json.dumps({"terminals": {"1": {"resume": {"words": words}}}})), ("two", "[" * 200_000), ("three", "\0"):
+            os.makedirs(os.path.join(self.home, ".local/state/herdr-core", name))
+            with open(os.path.join(self.home, ".local/state/herdr-core", name, "terminals.json"), "w", encoding="utf-8") as file:
+                file.write(text)
+        self.start_program()
+        self.until([good], self.parents)
+        self.reads(6)
+        self.assertIsNone(self.program.poll())
+
     def test_a_record_comes_before_the_log(self):
         self.claude("s1")
         other = self.core.agent()
@@ -415,9 +445,17 @@ class Detection(SidebarTest):
         self.assertEqual(len(os.listdir(self.found)), 1)
         self.program.terminate()
         self.program.wait()
+        log = os.path.join(self.home, ".claude/projects/-work/s1.jsonl")
+        os.utime(log, (1, 2))  # Linux writes the time of the next read of this file.
         self.program = self.end_later(self.command("run", "--no-detect"))
         self.until("1 active thread.", lambda: self.said("status")[1].split("\n")[1])
+        self.reads(3)
         self.assertEqual((self.parents(), os.path.exists(self.found)), ([], False))
+        self.assertEqual(os.stat(log).st_atime, 1)
+        with open(log, "rb") as file:
+            file.read()
+        if os.stat(log).st_atime == 1:
+            self.skipTest("this file system does not keep the time of a read")
 
 
 class Moves(SidebarTest):
@@ -736,14 +774,14 @@ class Ends(SidebarTest):
                 parents = {"a": self.agent, "b": self.tab}
                 self.until(parents, lambda: {each: row[1] for each, row in self.rows().items()})
                 self.t3.write("server-runtime.json", "{")
-                self.reads()
+                self.reads(fail=True)
                 self.assertEqual({each: row[1] for each, row in self.rows().items()}, parents)
                 change()
                 self.until(["b"], lambda: list(self.rows()), seconds=0.3)
 
     def test_a_damaged_state_file_of_t3_does_not_leave_old_rows(self):
         self.t3.write("server-runtime.json", "{")
-        self.reads()
+        self.reads(fail=True)
         self.assertEqual(sorted(self.rows()), ["a", "b"], "T3 can be in the middle of a write")
         self.until(({}, ("Cannot read T3 Code", "error")), lambda: (self.rows(), self.title()))
 
@@ -908,10 +946,11 @@ class Background(BackgroundTest):
 
     def test_an_earlier_version_for_another_herdr_does_not_name_a_terminal_here(self):
         """Two Herdr sessions can have the same address: there for a first version, and here for an agent or for the optional tab."""
-        tab = self.core.run(["sh", "-c", "sleep 60", "sidebar.py", "tab"], labels={"herdr.tab": "x"}).facts["address"]
+        tab, program = (self.core.run(["sh", "-c", "sleep 60", "sidebar.py", *words], labels={"herdr.tab": "x"}).facts["address"]
+                        for words in (["tab"], ["run", "--data", "x"]))
         folder = os.path.join(os.path.dirname(self.folder), "sidebar-custom")
         os.makedirs(folder)
-        for address in (self.agent, tab):
+        for address in (self.agent, tab, program):
             with self.subTest(address), open(os.path.join(folder, "lock"), "w", encoding="utf-8") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 lock.write(address)
@@ -949,7 +988,7 @@ class Background(BackgroundTest):
         tab = self.core.run(["sh", "-c", f"trap : INT; {command}; sleep 60"], labels={"herdr.tab": "z"})
         self.started("a", "b")
         self.t3.write("server-runtime.json", "{")
-        self.reads()
+        self.reads(fail=True)
         self.assertEqual(sorted(self.rows()), ["a", "b"])
         tab.type(b"\x03")  # The terminal stays, and has a shell.
         self.until(["a"], lambda: list(self.rows()))
@@ -1150,10 +1189,11 @@ echo "$*" >> {shlex.quote(self.calls)}
     def test_setup_makes_a_service_that_needs_nothing_from_the_person(self):
         data = os.path.join(self.home, "my  $t3 100% \"x\" 'y' \\z")
         os.symlink(os.path.dirname(self.t3.state), data)
+        folders = {each: os.path.join(self.home, each) for each in ("CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_STATE_HOME")}
         for given, more, last in ((["--data", data], {}, []), (["--no-detect"], {"T3CODE_HOME": data}, ["--no-detect"])):
             with self.subTest(given):
                 url = "https://t3.example.com/a%20b$c"
-                code, said = self.tool("setup", *given, "--url", url, HERMES_HOME="/a  $b 100% c", **more)
+                code, said = self.tool("setup", *given, "--url", url, HERMES_HOME="/a  $b 100% c", **folders, **more)
                 self.assertIn(f"Wrote {self.unit}\n", said)
                 with open(self.calls, encoding="utf-8") as file:
                     self.assertEqual(file.read().splitlines(), [
@@ -1163,7 +1203,7 @@ echo "$*" >> {shlex.quote(self.calls)}
                 self.assertIn("The program does not run", said)
                 command, env = self.service()
                 self.assertEqual(command[4:], [sys.executable, os.path.join(MOD, "sidebar.py"), "run", "--data", data, "--url", url, *last])
-                self.assertEqual(env, {"HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.core.path, "HERMES_HOME": "/a  $b 100% c"})
+                self.assertEqual(env, {"HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.core.path, "HERMES_HOME": "/a  $b 100% c", **folders})
                 self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
                 self.assertIn(b"\x1b]8;;https://t3.example.com/a%20b$c/env-1/a\x1b\\", self.row("a").output)
                 self.program.kill()

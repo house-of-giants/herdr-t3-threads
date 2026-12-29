@@ -85,7 +85,7 @@ One folder, `mods/t3-threads`. It is a valid mod by itself.
 - `service.py` writes the unit file for systemd, and removes it.
 - `threads.py` has the rule that puts a thread below an agent. The sidebar and the panel both use it.
 - `reader.py` reads the T3 Code database in read-only mode and has the rule for the status.
-- `pi.py`, `claude.py`, `codex.py` and `hermes.py` find the session of each terminal with that agent, and give the new commands in its log. `logs.py` has their shared parts.
+- `pi.py`, `claude.py`, `codex.py` and `hermes.py` find the session of each terminal with that agent, and give the new commands in its log. `logs.py` has their shared parts, and `shell.py` finds `t3 thread start` in a command.
 - `finder.py` looks for the thread that a command started, and keeps the result. Only the program for the sidebar uses it.
 - `record.py` is the command that all other agents run after `t3 thread start`.
 - `main.js` draws the panel. It uses `agents`, `terminals`, `spaces`, `theme`, `window`, `settings`, `props`, `exec`, `readTextFile`, `appHome`, `notify`, `checking` and the command `pane.focus`.
@@ -101,7 +101,7 @@ The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. 
 
 The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads/<thread id>.json`, with a terminal or with an agent session. If there is no record, it comes from a file with the same form in the folder `found`, which `finder.py` writes. A terminal matches only if it has the start time that is in the record. A session matches only if exactly one terminal has it. If the terminal is a helper, its `parent` leads to the agent that Herdr lists.
 
-`finder.py` takes a session as the agent of a thread only if one call in the log of that session has three things: the command runs `t3 thread start`, the output of the same call has the thread id, and T3 Code created the thread between the start and the end of the call. Two such sessions give no agent, and the file then has the name `none`, so that a later start does not choose one of them. The panel reads only the files, and no command in a log.
+`finder.py` takes a session as the agent of a thread only if one call in the log of that session has three things: the command runs `t3 thread start` and nothing else that can print a thread id, the output of the same call has the thread id, and T3 Code created the thread between the start and the end of the call. Two such sessions give no agent, and the file then has the name `none`, so that a later start does not choose one of them. The panel reads only the files, and no command in a log.
 
 ## Watch out
 
@@ -134,12 +134,14 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - A Hermes process can have its `--resume` option inside the source of `python3 -c`. Read the argument list there, and do not search the text, because a prompt can have the same words. The option also keeps its first value after `/new`, so the file in `~/.hermes/terminal-sessions` comes first.
 - On macOS without the developer tools, each start of `python3` can open an install dialog. After this failure, the panel waits 60 seconds.
 - The words `t3 thread start` in a log are not a start. They can be in a prompt, a commit message, a comment or a here-document. Read the command as a shell does.
-- An agent that lists threads has their ids in its output too. Look at the form of the output if one call has more than one `t3` command.
+- An agent that lists threads has their ids in its output too. The start can fail or never run (`false && t3 thread start … || t3 thread list`), and the ids are then of other threads. Do not list the bad commands. List the few that cannot print an id, and take no call with another one.
+- `t3 thread start --wait` also prints the reply of the thread, which can have ids of other threads. Only the first id counts.
 - A fork or a branch of a session has a copy of the older calls. Claude Code marks a copy with the id of the first session. In Pi and Hermes, a copy is older than its new session. In Codex, each line has the id of its session.
 - A wrapper with the name `t3` does not see each start. Agents also use the full path of T3 Code's own file in `~/.t3/runtime`.
 - Codex can have one server for all its tabs. Then `HC_TERMINAL_ID` in a command is the terminal that started the server, and not the tab of the session.
 - herdr-core 0.1.23 keeps the command that resumes the session of an agent (OSC 7577) in `terminals.json`. Its public calls do not give it, and 0.1.14 does not have it.
-- A log can have hundreds of MB. Keep the position, and give each read a limit of time. The last line can be incomplete.
+- A log can have hundreds of MB. Keep the position, and give each read a limit of time and each line a limit of length. The last line can be incomplete. A new log can have the name of an old one.
+- An agent can end while a slow read runs, and another one can take its terminal. Ask for the terminals again after the read, or the answer puts a row below the wrong agent.
 - Terminal addresses change when an agent resumes in another tab. Only a session follows the agent.
 - Windows does not work. macOS is not tested.
 
