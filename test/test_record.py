@@ -2,7 +2,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 import unittest
 
 from test_reader import MOD, ReaderTest
@@ -12,33 +11,52 @@ import reader  # noqa: E402
 
 RECORD = os.path.join(MOD, "record.py")
 CLEAN = {"PATH": os.environ["PATH"]}
+# A small `hc`. The session "other" has a different t7. t99 does not exist.
+HC = """#!/bin/sh
+[ "$1 $3" = "get --json" ] || exit 2
+[ "$2" != t99 ] || { echo '{"error": {"kind": "not_found"}}'; exit 1; }
+[ "$HC_SESSION" = other ] && echo '{"created_ms": 900}' || echo '{"created_ms": 500}'
+"""
 
 
 class Record(ReaderTest):
+    def setUp(self):
+        super().setUp()
+        self.path = os.path.join(self.home, "bin")
+        os.mkdir(self.path)
+        with open(os.path.join(self.path, "hc"), "w") as file:
+            file.write(HC)
+        os.chmod(file.name, 0o700)
+        self.path += os.pathsep + CLEAN["PATH"]
+
     def record(self, *arguments, **env):
         return subprocess.run([sys.executable, RECORD, *arguments], capture_output=True, text=True,
-                              env={**CLEAN, "HOME": self.home, **env})
+                              env={"PATH": self.path, "HOME": self.home, **env})
 
     def recorded(self, thread_id):
         """Give the record as the reader sees it."""
-        record = reader.record_of(os.path.join(self.home, ".local/state/herdr-t3-threads"), thread_id)
-        if record:
-            self.assertAlmostEqual(record.pop("written") / 1000, time.time(), delta=60)
-        return record
+        return reader.record_of(os.path.join(self.home, ".local/state/herdr-t3-threads"), thread_id)
 
     def test_the_reader_gives_the_record_of_each_form(self):
         cases = {
-            "terminal": ([], {"HC_TERMINAL_ID": "t7"}, ("t7", None, None)),
-            "session before terminal": ([], {"HC_TERMINAL_ID": "t7", "HERMES_SESSION_ID": "s1"}, (None, "hermes", "s1")),
-            "terminal option": (["--terminal", "t9"], {"HERMES_SESSION_ID": "s1"}, ("t9", None, None)),
-            "session option": (["--agent", "other", "--session", "s2"], {"HC_TERMINAL_ID": "t7"}, (None, "other", "s2")),
+            "terminal": ([], {"HC_TERMINAL_ID": "t7"}, ("t7", 500, None, None)),
+            "terminal of another Herdr session": ([], {"HC_TERMINAL_ID": "t7", "HC_SESSION": "other"}, ("t7", 900, None, None)),
+            "session before terminal": ([], {"HC_TERMINAL_ID": "t7", "HERMES_SESSION_ID": "s1"}, (None, None, "hermes", "s1")),
+            "terminal option": (["--terminal", "t9"], {"HERMES_SESSION_ID": "s1"}, ("t9", 500, None, None)),
+            "session option": (["--agent", "other", "--session", "s2"], {"HC_TERMINAL_ID": "t7"}, (None, None, "other", "s2")),
         }
         for thread_id, (options, env, expected) in cases.items():
             self.t3.thread(thread_id.replace(" ", ":/"), "running")
             result = self.record(thread_id.replace(" ", ":/") + "\n", *options, **env)
             self.assertEqual(result.returncode, 0, result.stderr)
             record = self.recorded(thread_id.replace(" ", ":/"))
-            self.assertEqual((record["terminal"], record["agent"], record["session"]), expected, thread_id)
+            self.assertEqual((record["terminal"], record["created"], record["agent"], record["session"]), expected, thread_id)
+
+    def test_a_terminal_that_herdr_does_not_know_is_not_recorded(self):
+        for address, path in (("t99", self.path), ("t7", "/a/path/without/hc")):
+            result = self.record("a", "--terminal", address, PATH=path)
+            self.assertEqual((result.returncode, "nothing is recorded" in result.stderr), (1, True))
+        self.assertIsNone(self.recorded("a"))
 
     def test_a_thread_without_a_good_record_has_none(self):
         for thread_id in ("missing", "damaged", "list"):
@@ -65,7 +83,7 @@ class Record(ReaderTest):
         self.record("a", "--terminal", "t1")
         with open(os.path.join(self.home, ".local/state/herdr-t3-threads/a.json")) as old:
             self.record("a", "--agent", "hermes", "--session", "s1")
-            self.assertEqual(json.load(old), {"terminal": "t1"})
+            self.assertEqual(json.load(old), {"terminal": "t1", "created": 500})
         self.t3.thread("a", "running")
         self.assertEqual(self.recorded("a")["session"], "s1")
 
@@ -73,7 +91,7 @@ class Record(ReaderTest):
         for number in range(12):
             self.t3.thread(f"thread-{number}", "running")
         commands = [subprocess.Popen([sys.executable, RECORD, f"thread-{number}", "--terminal", f"t{number}"],
-                                     env={**CLEAN, "HOME": self.home}) for number in range(12) for _ in range(2)]
+                                     env={"PATH": self.path, "HOME": self.home}) for number in range(12) for _ in range(2)]
         self.assertEqual({command.wait() for command in commands}, {0})
         self.assertEqual([self.recorded(f"thread-{number}")["terminal"] for number in range(12)],
                          [f"t{number}" for number in range(12)])

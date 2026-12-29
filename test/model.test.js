@@ -22,11 +22,12 @@ test("with T3 on another machine, an agent is on that machine", () => {
 
 test("threads.py gets the terminals of the T3 machine with their addresses there", () => {
   const program = { key: "hermes", name: "Hermes" }, foreground = { pid: 7, argv: ["hermes", "x".repeat(5000)], cwd: "/private" };
-  const terminals = [{ address: "t1", created_ms: 5 }, { address: "box/t2", created_ms: 6, program, foreground, parent: "box/t4" }, { address: "box/t4", created_ms: 4 }];
+  const terminals = [{ address: "t1", created_ms: 5 }, { address: "box/t2", created_ms: 6, program, foreground, parent: "box/t4" },
+    { address: "box/t4", created_ms: 4, program: { key: "claude-code" }, foreground: { pid: 8, argv: ["claude", "secret"] }, parent: "vps/t1" }];
   const agents = [{ address: "box/t4" }, { address: "t2" }];
   assert.deepEqual(terminalsOf(terminals, agents, "box"), [
     { address: "t2", agent: "hermes", pid: 7, argv: ["hermes", ""], created: 6, parent: "t4", listed: false },
-    { address: "t4", agent: null, pid: null, argv: [], created: 4, parent: null, listed: true }]);
+    { address: "t4", agent: "claude-code", pid: 8, argv: [], created: 4, parent: null, listed: true }], "only Hermes needs its arguments");
   assert.deepEqual(terminalsOf(terminals, agents, null).map(each => [each.address, each.listed]), [["t1", false]]);
 });
 
@@ -126,6 +127,7 @@ test("an old list says how old it is", () => {
   assert.equal(warningOf({ document, problem, age: 5000 }), null);
   assert.equal(warningOf({ document, problem, age: 185000 }), "Cannot reach box. This list is from 3 min ago.");
   assert.equal(warningOf({ document, problem: null, age: 0 }), null);
-  assert.match(warningOf({ document: { state: "ok", running: false }, problem: null, age: 0 }), /not running/);
-  assert.equal(warningOf({ document: { state: "ok", running: null }, problem: null, age: 0 }), null);
+  const stopped = { state: "ok", running: false };
+  for (const each of [null, problem]) assert.match(warningOf({ document: stopped, problem: each, age: 5000 }), /not running/);
+  assert.match(warningOf({ document: stopped, problem, age: 13000 }), /Cannot reach box/);
 });

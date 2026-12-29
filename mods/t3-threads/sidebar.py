@@ -24,6 +24,7 @@ import shlex
 import signal
 import socket
 import sys
+import termios
 import time
 import unicodedata
 import urllib.parse
@@ -34,6 +35,7 @@ import threads
 
 POLL = 5  # Seconds between two reads.
 OLD = 12  # Seconds after which the last good answer is too old to show.
+ENDING = 1  # Seconds to wait for the end of a row. herdr-core needs half a second if a program ignores its signal.
 
 WORDS = {"needs_you": "Needs you", "working": "Working", "waiting": "Waiting", "failed": "Failed",
          "done": "Done", "stopped": "Stopped", "unknown": "Unknown"}
@@ -42,11 +44,11 @@ STATES = {"needs_you": "blocked", "working": "working", "failed": "error"}
 
 # The shell opens the pipe for both directions first, because that never waits. If this program is gone
 # at that time, `cat` finds the end of the pipe at once.
-ROW = 'exec 4<>"$1" 3<"$1" 4>&- 5<>"$2"; stty -echo -icanon; cat </dev/tty >&5 & exec cat <&3'
+ROW = 'exec 4<>"$1" 3<"$1" 4>&- 5<>"$2"; stty -echo -icanon -ixon; cat </dev/tty >&5 & exec cat <&3'
 FOCUS_REPORTS, FOCUS = "\x1b[?1004h", b"\x1b[I"
 
 NAME_LENGTH = 32  # The limit of herdr-core.
-TRIES = 10  # How often to try the same name for a row.
+TRIES = 5  # How many names to try for a row.
 
 
 class CoreError(Exception):
@@ -87,8 +89,9 @@ class Core:
         return answer["result"]
 
     def terminals(self):
-        """Give the live terminals as {address: terminal}."""
-        return {each["address"]: each for each in self.call("terminal.list")["terminals"] if each["state"] == "live"}
+        """Give the live terminals of this machine as {address: terminal}. On another machine, it is `machine/t7`."""
+        return {each["address"]: each for each in self.call("terminal.list")["terminals"]
+                if each["state"] == "live" and "/" not in each["address"]}
 
     def start(self, name, parent, pipes, thread_id):
         # `rm` removes the terminal when it ends. `no_notify` keeps notes about it out of the agent.
@@ -201,6 +204,11 @@ class Row:
         self.pipe = pipe
         self.state = self.text = None
 
+    def is_in(self, terminals):
+        """Tell if the terminal of the row still has the program of this row."""
+        own = terminals.get(self.address)
+        return bool(own and own["pid"] == self.pid)
+
     def show(self, state, text):
         """Send only a change. Each text that a terminal prints makes work for Herdr."""
         if (state, text) != (self.state, self.text) and self.send((report(state) if state != self.state else "") + text):
@@ -216,7 +224,7 @@ class Row:
 
 def version_of(thread):
     """Give the part of a thread that must change before a closed row comes back."""
-    return thread["status"], thread["since"]
+    return thread["status"], thread["since"], thread["asked"]
 
 
 class Sidebar:
@@ -228,22 +236,28 @@ class Sidebar:
         self.rows = {}  # {thread id: Row}
         self.names = {}  # {thread id: name}. A name stays the same while the thread is active.
         self.closed = {}  # {thread id: version}. The rows that the person closed.
+        self.ending = {}  # {thread id: Row}. These rows have no pipe, but herdr-core can still have them.
+        self.missing = None  # The reason why a thread has no row after the last update.
         self.started = 0
 
     def notice_ends(self, terminals):
         """Forget the rows that ended. If the agent of a row still runs, the person closed the row."""
+        self.ending = {thread_id: row for thread_id, row in self.ending.items() if row.is_in(terminals)}
         for thread_id, row in list(self.rows.items()):
-            own = terminals.get(row.address)
-            if own and own["pid"] == row.pid:
+            if row.is_in(terminals):
                 continue
             parent = terminals.get(row.parent)
             if parent and parent["pid"] == row.parent_pid:
                 self.closed[thread_id] = row.version
             self.rows.pop(thread_id).pipe.close()
 
+    def end(self, thread_id):
+        row = self.ending[thread_id] = self.rows.pop(thread_id)
+        row.pipe.close()
+
     def clear(self):
-        while self.rows:
-            self.rows.popitem()[1].pipe.close()
+        for thread_id in list(self.rows):
+            self.end(thread_id)
 
     def wait(self, seconds):
         """Wait for the next read. If the person opens a row in this time, print the rows again."""
@@ -252,6 +266,17 @@ class Sidebar:
             if FOCUS in os.read(self.focus.end, 4096):
                 for row in self.rows.values():
                     row.send(row.text or "")
+
+    def wait_for_ends(self, terminals):
+        """Wait a short time until herdr-core has none of the rows that this program ended. Give its terminals."""
+        end = time.monotonic() + ENDING
+        while self.ending:
+            terminals = self.core.terminals()
+            self.notice_ends(terminals)
+            if not self.ending or time.monotonic() > end:
+                break
+            time.sleep(0.05)
+        return terminals
 
     def update(self, active, terminals, show):
         """Make the rows the same as the active threads. `show` gives the text of a thread."""
@@ -262,7 +287,9 @@ class Sidebar:
         for thread_id, row in list(self.rows.items()):
             thread = listed.get(thread_id)
             if not thread or (thread["agent"] or self.address) != row.parent:
-                self.rows.pop(thread_id).pipe.close()  # herdr-core cannot give a terminal another parent.
+                self.end(thread_id)  # herdr-core cannot give a terminal another parent.
+        terminals = self.wait_for_ends(terminals)
+        self.missing = None
         for thread in active:
             if thread["id"] in self.closed:
                 continue
@@ -272,30 +299,30 @@ class Sidebar:
                 row.show(STATES.get(thread["status"], "idle"), show(thread))
 
     def start(self, thread, terminals):
-        """Start the row of a thread. Give None if herdr-core refuses it now."""
+        """Start the row of a thread. If that is not possible now, give None and keep the reason."""
         parent = terminals.get(thread["agent"] or self.address)
-        if not parent:
+        if thread["id"] in self.ending or not parent:
+            # A second row for the same thread is worse than no row until the next read.
+            self.missing = "its old row did not end" if parent else "its agent ended"
             return None
         self.started += 1
         row = Row(Pipe(self.folder, self.started))
         taken = {each["name"] for each in terminals.values()} | set(self.names.values())
-        for attempt in range(TRIES * 2):
-            # The old row of this thread can need a moment to end. After that, another program has the name.
-            name = attempt < TRIES and self.names.get(thread["id"]) or name_of(thread, taken)
+        name = self.names.get(thread["id"]) or name_of(thread, taken)
+        for _ in range(TRIES):
             try:
                 own = self.core.start(name, parent["address"], (row.pipe.path, self.focus.path), thread["id"])
-            except CoreError as error:
-                if error.kind != "name_taken":
+            except (CoreError, OSError) as error:
+                reason = reader.clean(str(error))
+                if getattr(error, "kind", None) != "name_taken":
                     break
-                if name != self.names.get(thread["id"]):
-                    taken.add(name)
-                time.sleep(0.05)
-            except OSError:
-                break
+                taken.add(name)  # Another program has it.
+                name = name_of(thread, taken)
             else:
                 row.address, row.pid, row.parent, row.parent_pid = own["address"], own["pid"], parent["address"], parent["pid"]
                 self.names[thread["id"]], self.rows[thread["id"]] = name, row
                 return row
+        self.missing = reason
         row.pipe.close()
         return None
 
@@ -336,9 +363,10 @@ class Tab:
         print(f"\x1b]0;{title}\x07{states}{lines}", end="", flush=True)
 
 
-def run(core, sidebar, tab, options):
-    good = time.monotonic()  # The time of the last complete update.
+def run(core, sidebar, tab, options, folder):
+    good = full = time.monotonic()  # The times of the last good read, and of the last update without a missing row.
     while True:
+        folder.check()
         try:
             terminals = core.terminals()
             sidebar.notice_ends(terminals)
@@ -355,6 +383,10 @@ def run(core, sidebar, tab, options):
                 tab.show("error", "Cannot read T3 Code", f"{type(error).__name__}: {reader.clean(str(error))}")
         else:
             good = time.monotonic()
+            if problem or not sidebar.missing:
+                full = good
+            if good - full > OLD:
+                problem = "error", "A thread has no row", f"Herdr cannot show each active thread: {sidebar.missing}."
             tab.show(*(problem or ("idle", "T3 threads", summary_of(document["threads"]))))
         sidebar.wait(POLL)
 
@@ -365,23 +397,56 @@ def web_address(text):
     return text
 
 
-def folder_for(session):
-    """Give the folder for the pipes of this Herdr session, and its lock. A second program cannot get the lock.
+class Folder:
+    """The folder for the pipes of this Herdr session, and its lock. A second program cannot get the lock.
 
     The system removes the lock when this program ends, also after `kill -9`.
     """
-    folder = os.path.join(os.path.expanduser(reader.RECORDS), "sidebar-" + urllib.parse.quote(session, safe=""))
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    lock = open(os.path.join(folder, "lock"), "a+", encoding="utf-8")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        lock.seek(0)
-        sys.exit(f"The T3 threads already have a tab. It is terminal {reader.clean(lock.read())}. Close it first.")
-    for name in os.listdir(folder):
-        if name.isdigit():
-            os.unlink(os.path.join(folder, name))  # A program that ended with `kill -9` left this pipe.
-    return folder, lock
+
+    def __init__(self, session, address):
+        self.path = os.path.join(os.path.expanduser(reader.RECORDS), "sidebar-" + urllib.parse.quote(session, safe=""))
+        os.makedirs(self.path, mode=0o700, exist_ok=True)
+        self.lock = open(os.path.join(self.path, "lock"), "a+", encoding="utf-8")
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.lock.seek(0)
+            sys.exit(f"The T3 threads already have a tab. It is terminal {reader.clean(self.lock.read())}. Close it first.")
+        self.lock.truncate(0)
+        self.lock.write(address)
+        self.lock.flush()
+        for name in os.listdir(self.path):
+            if name.isdigit():
+                os.unlink(os.path.join(self.path, name))  # A program that ended with `kill -9` left this pipe.
+
+    def check(self):
+        """End the program if its lock is gone, because a second program can then start."""
+        try:
+            is_there = os.path.samestat(os.stat(self.lock.name), os.fstat(self.lock.fileno()))
+        except FileNotFoundError:
+            is_there = False
+        if not is_there:
+            sys.exit(f"Something removed {self.path}, which this program needs. Start it again.")
+
+
+class Keys:
+    """The keys of the tab. Ctrl+S and Ctrl+Z must not stop this program, because its rows would then be out of date."""
+
+    def __enter__(self):
+        for number in (signal.SIGTSTP, signal.SIGTTOU):  # SIGTTOU stops a background program that changes the keys.
+            signal.signal(number, signal.SIG_IGN)
+        try:
+            self.old = termios.tcgetattr(0)
+            termios.tcsetattr(0, termios.TCSANOW, [self.old[0] & ~termios.IXON, *self.old[1:]])
+        except termios.error:
+            self.old = None  # The input is not a terminal.
+
+    def __exit__(self, *_):
+        try:
+            if self.old:
+                termios.tcsetattr(0, termios.TCSANOW, self.old)
+        except termios.error:
+            pass  # The tab is closed.
 
 
 def command_of(path, options, home):
@@ -407,17 +472,14 @@ def main():
         sys.exit(str(error))
     if not own or not own["labels"].get("herdr.tab"):
         sys.exit("This terminal is not in a tab of Herdr. Open a new tab, and run the command there.")
-    folder, lock = folder_for(os.environ.get("HC_SESSION") or "default")
-    lock.truncate(0)
-    lock.write(address)
-    lock.flush()
+    folder = Folder(os.environ.get("HC_SESSION") or "default", address)
     for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(ending, lambda *_: sys.exit(0))
-    signal.signal(signal.SIGTSTP, signal.SIG_IGN)  # A stopped program cannot change a row that is out of date.
-    sidebar = Sidebar(core, address, folder)
+    sidebar = Sidebar(core, address, folder.path)
     command = command_of(os.path.abspath(__file__), sys.argv[1:], os.path.expanduser("~"))
     try:
-        run(core, sidebar, Tab(reader.clean(command)), options)
+        with Keys():
+            run(core, sidebar, Tab(reader.clean(command)), options, folder)
     finally:
         sidebar.clear()
         sidebar.focus.close()

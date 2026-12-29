@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 import hermes
 import reader
 
-ERRORS = (OSError, sqlite3.Error, subprocess.SubprocessError)  # What a failed read raises.
+ERRORS = (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError)  # What a failed read raises.
 
 # Agents that have more than one session in the same terminal over time. The key is the name that the
 # agent reports to Herdr. To support another agent, add a file with a function `sessions`, and a line here.
@@ -42,8 +42,8 @@ def terminal_of(record, terminals, sessions):
         owners = [address for address, ids in sessions.get(record["agent"], {}).items() if record["session"] in ids]
         return owners[0] if len(owners) == 1 else None  # The same session in two terminals has no clear owner.
     terminal = terminals.get(record["terminal"])
-    # A terminal that is newer than the record is a different terminal with the same address.
-    return terminal["address"] if terminal and terminal["created"] <= record["written"] else None
+    # A terminal with another start is a different terminal with the same address, for example in another Herdr session.
+    return terminal["address"] if terminal and terminal["created"] == record["created"] else None
 
 
 def agent_of(record, terminals, sessions):

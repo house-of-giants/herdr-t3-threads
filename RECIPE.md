@@ -52,6 +52,7 @@ In the sidebar:
 - The program reads T3 Code every 5 seconds. It sends a row only a change.
 - A thread moves when its agent closes, and moves back when the agent resumes in another tab.
 - Ctrl+C in a preview closes the row. The row stays away until the status or the time of its thread changes.
+- If herdr-core refuses a row for 12 seconds, the title of the tab says that a thread has no row.
 - If one read fails, the rows stay for 12 seconds. If T3 Code stops or has a different schema, the rows go away at once.
 - A stop of T3 Code shows as `done`, which Herdr clears when the person looks at the tab. A schema that the program does not know shows as `error`.
 - When the program ends in any way, all rows end.
@@ -86,14 +87,17 @@ One folder, `mods/t3-threads`. It is a valid mod by itself.
 
 A row is `terminal.run` with the agent as `parent`, `no_notify`, `rm` and the label `t3-threads=<thread id>`. Its program is `cat` on a named pipe. Only `sidebar.py` has the other end of the pipe, so the system ends the rows when that program ends.
 
-The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. The input has the source of the three Python files, so it also runs on another machine without a copy.
+The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. The input has the source of the three Python files, so it also runs on another machine without a copy. It goes in parts, because Linux takes at most 128 KiB in one argument. Only terminals of Hermes give their command line.
 
-The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads/<thread id>.json`, with a terminal or with an agent session. A terminal matches only if it is older than the record. A session matches only if exactly one terminal has it. If the terminal is a helper, its `parent` leads to the agent that Herdr lists.
+The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads/<thread id>.json`, with a terminal or with an agent session. A terminal matches only if it has the start time that is in the record. A session matches only if exactly one terminal has it. If the terminal is a helper, its `parent` leads to the agent that Herdr lists.
 
 ## Watch out
 
 - A row shows its name, and never the title of its terminal. A name has 1 to 32 characters of `a-z 0-9 - _ .`, belongs to one live terminal, and cannot look like an address, for example `t3`.
-- herdr-core cannot give a terminal another parent. To move a row, end it and start a new one.
+- herdr-core cannot give a terminal another parent. To move a row, end it and start a new one. The old one keeps its name until herdr-core removed it, which can take more than half a second. Wait for that, or the row gets another name.
+- Ctrl+S stops the output of a terminal, and a program that prints then waits. Turn it off (`-ixon`) in each row and in the tab.
+- `terminal.list` can have terminals of other machines, for example `box/t7`. They are not here.
+- A terminal address is not unique. Two Herdr sessions can each have a `t7`. Compare the start time too.
 - herdr-core gives the reason `killed` when the person closes a row and also when the agent of the row ends. Look at the agent to know which one it was.
 - Herdr drops a link (OSC 8) that a terminal printed before the person opened it. Turn on focus reports (`CSI ? 1004 h`), and print the page again when `CSI I` comes.
 - Herdr finds `https://` addresses in plain text, but not `t3code://`. That one needs OSC 8.
@@ -121,6 +125,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - A thread with a session record moves with its agent after a resume in another tab.
 - An open question in a subagent thread shows "Needs you" on the top-level thread.
 - A click on the link in a preview opens the thread with the same id in T3 Code, also the second time.
+- After Ctrl+S in the tab or in a preview, all rows still change.
 - After Ctrl+C, `kill -9` or a stop of herdr-core, no row and no program is left. A second start says that the first one runs.
 - With a wrong `--data` or a changed table, there are no rows, and the tab says what is wrong.
 - With T3 Code and the agents on a remote machine, the rows show below the remote agents.

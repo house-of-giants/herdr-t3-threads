@@ -35,17 +35,28 @@ export function settingsOf(text) {
 export const addressOn = (machine, terminal) => machine ? `${machine}/${terminal}` : terminal;
 const machineOf = address => address.includes("/") ? address.slice(0, address.lastIndexOf("/")) : null;
 
+const WITH_SESSIONS = ["hermes"]; // The agents in AGENTS of threads.py. Only they need their arguments.
+
 /** Give the live terminals of the T3 machine in the form that threads.py needs. That file has the
- *  rule for the agent of a thread. An argument with a long prompt does not go there, because the
- *  system limits the size of the input. */
+ *  rule for the agent of a thread. The arguments of other programs stay out, because other people on
+ *  that machine can see the input. An argument with a long prompt also stays out. */
 export function terminalsOf(terminals, agents, machine) {
   const listed = new Set(agents.map(agent => agent.address));
-  const local = address => address?.slice(machine ? machine.length + 1 : 0) ?? null;
+  const local = address => address && machineOf(address) === machine ? address.slice(machine ? machine.length + 1 : 0) : null;
+  const argvOf = terminal => WITH_SESSIONS.includes(terminal.program?.key) ? terminal.foreground?.argv ?? [] : [];
   return terminals.filter(terminal => machineOf(terminal.address) === machine).map(terminal => ({
     address: local(terminal.address), agent: terminal.program?.key ?? null,
-    pid: terminal.foreground?.pid ?? null, argv: (terminal.foreground?.argv ?? []).map(each => each.length > 4000 ? "" : each),
+    pid: terminal.foreground?.pid ?? null, argv: argvOf(terminal).map(each => each.length > 4000 ? "" : each),
     created: terminal.created_ms ?? 0, parent: local(terminal.parent), listed: listed.has(terminal.address),
   }));
+}
+
+const PART = 100000; // Linux takes at most 131072 bytes in one argument.
+
+/** Give a value as JSON in one or more arguments of a program. All signs are ASCII, so one sign is one byte. */
+export function partsOf(value) {
+  const text = JSON.stringify(value).replace(/[\u007f-\uffff]/g, sign => `\\u${sign.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return text.match(new RegExp(`.{1,${PART}}`, "g"));
 }
 
 /** The key of the T3 group. The other groups have a terminal address as their key, for example `t3`. */
@@ -148,7 +159,7 @@ export function messageOf({ document, problem, settingsError, machine, rows }) {
 
 /** Give the line above a list that can be old, or null. One failed read is not a reason for a line. */
 export function warningOf({ document, problem, age }) {
-  if (problem) return age < 12000 ? null : `${problem.title}. This list is from ${ageOf(age)}.`;
+  if (problem && age >= 12000) return `${problem.title}. This list is from ${ageOf(age)}.`;
   if (document?.state === "ok" && document.running === false) return "T3 Code is not running. Statuses can be out of date.";
   return null;
 }

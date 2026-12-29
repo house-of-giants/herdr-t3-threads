@@ -5,6 +5,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import termios
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from test_reader import MOD, ReaderTest
 
 sys.path.insert(0, MOD)
 import sidebar  # noqa: E402
+from record import write  # noqa: E402
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=timezone.utc)
 # The real program, with short times.
@@ -90,8 +92,9 @@ class SidebarTest(ReaderTest):
         self.addCleanup(self.core.close)
 
     def record(self, thread_id, terminal):
-        subprocess.run([sys.executable, os.path.join(MOD, "record.py"), thread_id, "--terminal", terminal], check=True,
-                       env={"HOME": self.home, "PATH": os.environ["PATH"]})
+        folder = os.path.join(self.home, ".local/state/herdr-t3-threads")
+        created = next(each["created_ms"] for each in self.terminals() if each["address"] == terminal)
+        write(folder, thread_id, {"terminal": terminal, "created": created})
 
     def start(self, *options, labels=None):
         self.tab = self.core.run([sys.executable, "-c", PROGRAM, *options], labels=labels or {"herdr.tab": "x"}).facts["address"]
@@ -102,8 +105,10 @@ class SidebarTest(ReaderTest):
 
     def rows(self):
         """Give {thread id: (name, parent, state)} for the rows."""
-        return {each["labels"]["t3-threads"]: (each["name"], each["parent"], each["status"] and each["status"]["state"])
-                for each in self.terminals() if "t3-threads" in each["labels"]}
+        rows = [(each["labels"]["t3-threads"], (each["name"], each["parent"], each["status"] and each["status"]["state"]))
+                for each in self.terminals() if "t3-threads" in each["labels"]]
+        self.assertEqual(len(rows), len(dict(rows)), f"a thread has two rows: {rows}")
+        return dict(rows)
 
     def row(self, thread_id):
         return next(each for each in self.core.live.values() if each.facts["labels"].get("t3-threads") == thread_id)
@@ -187,6 +192,26 @@ class Rows(SidebarTest):
         self.set_run("a", "failed")
         self.until("error", lambda: self.rows()["a"][2])
 
+    def test_a_row_that_herdr_refuses_is_a_message_and_comes_later(self):
+        self.t3.thread("a", "running")
+        self.core.refused = "spawn_failed"
+        tab = self.start()
+        shown = lambda: next((each["title"], each["status"] and each["status"]["state"]) for each in self.terminals() if each["address"] == tab)
+        self.until(("T3 threads", "idle"), shown)
+        self.until(("A thread has no row", "error"), shown)
+        self.assertIn("spawn_failed", self.core.live[tab].page())
+        self.core.refused = None
+        self.until((["a"], ("T3 threads", "idle")), lambda: (list(self.rows()), shown()))
+
+    def test_a_terminal_of_another_machine_is_not_an_agent_here(self):
+        """herdr-core also lists the terminals of the machines that it shows."""
+        agent = self.core.agent()
+        self.core.remote = [{**self.core.live[agent].shown(), "address": "box/t9", "name": "fix-it"}]
+        self.t3.thread("a", "running", title="Fix it")
+        self.record("a", "box/t9")
+        tab = self.start()
+        self.until({"a": ("fix-it", tab, "working")}, self.rows)
+
     def test_an_agent_gets_no_notes_about_a_row(self):
         self.t3.thread("a", "running")
         self.start()
@@ -224,6 +249,46 @@ class Moves(SidebarTest):
         self.until((agent, "error"), lambda: self.rows().get("a", ())[1:])
         self.assertEqual(sorted(self.rows()), ["a", "c"])
 
+    def test_a_row_that_needs_time_to_end_keeps_its_name_and_never_shows_twice(self):
+        agent = self.core.agent()
+        self.t3.thread("a", "running", title="Fix it")
+        self.t3.thread("b", "running", title="Other")
+        self.record("a", agent)
+        tab = self.start()
+        self.until({"a": ("fix-it", agent, "working"), "b": ("other", tab, "working")}, self.rows)
+        for slow in (0.6, 1.6):  # The second one is longer than the wait of the program.
+            with self.subTest(slow):
+                self.core.slow = slow
+                again = self.core.agent()
+                self.record("a", again)
+                self.until({"a": ("fix-it", again, "working"), "b": ("other", tab, "working")}, self.rows)
+
+    def test_a_closed_row_comes_back_for_a_second_question(self):
+        self.t3.thread("a", "running")
+        self.t3.request("a", minute=1)
+        self.start()
+        self.until("blocked", lambda: self.rows().get("a", (None,) * 3)[2])
+        self.core.kill(self.row("a").facts["address"], signal.SIGINT)
+        self.until({}, self.rows)
+        self.reads(6)
+        self.assertEqual(self.rows(), {})
+        self.t3.subagent("child", "a", "running")
+        self.t3.request("child", "approval_request", minute=2)
+        self.until("blocked", lambda: self.rows().get("a", (None,) * 3)[2])
+
+    def test_a_row_that_ends_with_its_agent_is_not_a_row_that_the_person_closed(self):
+        """Herdr can put another program in a terminal and keep its address, for example after a crash."""
+        agent = self.core.agent()
+        self.t3.thread("a", "running")
+        self.record("a", agent)
+        self.start()
+        self.until(["a"], lambda: list(self.rows()))
+        with self.core.lock:
+            self.core.replace(agent, ["sh", "-c", "printf '\\033]7501;state=idle:app=claude\\033\\\\'; exec sleep 60"])
+            self.core.kill(self.row("a").facts["address"])
+        self.until(1, lambda: sum(method == "terminal.run" for method, _ in self.core.calls) - 1)
+        self.until(["a"], lambda: list(self.rows()))
+
     def test_another_program_with_the_name_of_a_row_does_not_stop_a_move(self):
         agent = self.core.agent()
         self.t3.thread("a", "running", title="Fix it")
@@ -245,18 +310,19 @@ class Ends(SidebarTest):
         self.record("a", self.agent)
         self.t3.thread("b", "running")
         self.start()
-        self.until(["a", "b"], lambda: sorted(self.rows()))
+        self.until((["a", "b"], ("T3 threads", "idle")), lambda: (sorted(self.rows()), self.title()))
 
     def title(self):
-        return next((each["title"], each["status"]["state"]) for each in self.terminals() if each["address"] == self.tab)
+        return next((each["title"], each["status"] and each["status"]["state"]) for each in self.terminals() if each["address"] == self.tab)
 
     def test_no_row_is_left_after_each_end_of_the_program(self):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
             with self.subTest(number):
-                programs = [self.row(each).program for each in ("a", "b")]
+                first, second = [self.row(each).program for each in ("a", "b")]
                 os.kill(self.core.live[self.tab].program.pid, number)
                 self.until({}, self.rows)
-                self.assertEqual([program.wait(5) for program in programs], [0, 0])
+                self.assertEqual(first.wait(5), 0, "the row of an agent that runs ends by itself")
+                second.wait(5)
                 self.assertIn(self.agent, self.core.live)
                 self.start()  # The lock is free, and the names too.
                 self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working")}, self.rows)
@@ -278,7 +344,6 @@ class Ends(SidebarTest):
         self.assertEqual(sorted(self.rows()), ["a", "b"])
 
     def test_without_t3_code_there_are_no_rows_and_the_tab_says_why(self):
-        self.assertEqual(self.title(), ("T3 threads", "idle"))
         os.unlink(os.path.join(self.t3.state, "server-runtime.json"))
         self.until(({}, ("T3 Code is not running", "done")), lambda: (self.rows(), self.title()))
         self.assertRegex(self.core.live[self.tab].output, rb"state=working:app=t3\x1b\\\x1b\]7501;state=done")
@@ -300,12 +365,38 @@ class Ends(SidebarTest):
         self.until((["a", "b"], ("T3 threads", "idle")), lambda: (sorted(self.rows()), self.title()))
 
 
-    def test_a_lost_folder_is_an_error_in_the_tab_and_leaves_no_row(self):
+    def test_a_removed_folder_ends_the_program_because_a_second_one_can_start(self):
+        old = self.core.live[self.tab]
         shutil.rmtree(os.path.join(self.home, ".local/state/herdr-t3-threads"))
-        self.t3.thread("c", "running")  # This row cannot get a pipe.
+        self.assertEqual(old.program.wait(5), 1)
+        self.until({}, self.rows)
+        self.assertIn(b"Start it again", old.output)
+        self.assertNotIn(b"Traceback", old.output)
+
+    def test_a_damaged_state_file_of_t3_does_not_leave_old_rows(self):
+        self.t3.write("server-runtime.json", "{")
+        self.reads()
+        self.assertEqual(sorted(self.rows()), ["a", "b"], "T3 can be in the middle of a write")
         self.until(({}, ("Cannot read T3 Code", "error")), lambda: (self.rows(), self.title()))
-        self.assertIn("No such file", self.core.live[self.tab].page())
-        self.assertNotIn(b"Traceback", self.core.live[self.tab].output)
+
+    def test_ctrl_s_does_not_leave_an_old_row(self):
+        for address in (self.tab, self.row("a").facts["address"], self.row("b").facts["address"]):
+            os.write(self.core.live[address].master, b"\x13")
+        time.sleep(0.2)
+        self.set_run("b", "failed")
+        self.until("error", lambda: self.rows()["b"][2])
+        os.unlink(os.path.join(self.t3.state, "server-runtime.json"))
+        self.until(({}, ("T3 Code is not running", "done")), lambda: (self.rows(), self.title()))
+
+    def test_ctrl_s_works_again_in_the_tab_after_the_end(self):
+        self.core.kill(self.tab, signal.SIGINT)
+        self.until({}, self.rows)
+        command = shlex.join([sys.executable, "-c", PROGRAM])
+        shell = self.core.run(["sh", "-c", f"trap : INT; {command}; sleep 60"], labels={"herdr.tab": "z"})
+        stops_output = lambda: bool(termios.tcgetattr(shell.master)[0] & termios.IXON)
+        self.until((["a", "b"], False), lambda: (sorted(self.rows()), stops_output()))
+        os.write(shell.master, b"\x03")
+        self.until(({}, True), lambda: (self.rows(), stops_output()))
 
 
 class Ownership(SidebarTest):
@@ -330,12 +421,15 @@ class Ownership(SidebarTest):
         self.until(["a"], lambda: list(self.rows()))
         shell = self.core.replace(self.row("a").facts["address"], ["cat"])
         self.reads(6)
+        self.assertEqual([each["labels"].get("t3-threads") for each in self.terminals()], [None, "a"], "the thread has no new row")
+        self.set_run("a", "failed")
+        state = lambda: [each["status"] and each["status"]["state"] for each in self.terminals()]
+        self.until(["idle", None, "error"], state)
         self.t3.con.execute("update orchestration_v2_projection_threads set archived_at = 'x'")
         self.t3.con.commit()
-        self.reads()
+        self.until(["idle", None], state)
         self.assertIsNone(shell.program.poll())
         self.assertEqual(shell.output, b"")
-        self.assertEqual([each["labels"].get("t3-threads") for each in self.terminals()], [None, "a"])
 
 
 class Start(SidebarTest):

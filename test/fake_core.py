@@ -34,7 +34,8 @@ class Terminal:
     @staticmethod
     def prepare():
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-        signal.signal(signal.SIGINT, signal.SIG_DFL)  # A test that runs in the background ignores Ctrl+C.
+        for number in (signal.SIGINT, signal.SIGHUP):  # The program that runs the tests can ignore them.
+            signal.signal(number, signal.SIG_DFL)
 
     def shown(self):
         """Give the facts in the form of herdr-core. The status comes from the output (OSC 7501)."""
@@ -57,6 +58,9 @@ class Core:
         self.path = os.path.join(self.folder, "sock")
         self.env = {"PATH": os.environ["PATH"], "HOME": folder, "HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.path}
         self.live, self.calls, self.lock, self.count = {}, [], threading.RLock(), 0
+        self.slow = 0  # Seconds until a terminal goes away after its program ended.
+        self.refused = None  # The kind of the error for each new row.
+        self.remote = []  # Terminals of other machines, which herdr-core also lists.
         core = self
 
         class Connection(socketserver.StreamRequestHandler):
@@ -79,13 +83,15 @@ class Core:
         self.calls.append((method, params))
         if method == "terminal.list":
             with self.lock:
-                return {"terminals": [terminal.shown() for terminal in self.live.values()]}
+                return {"terminals": [terminal.shown() for terminal in self.live.values()] + self.remote}
         assert method == "terminal.run", method
+        if self.refused:
+            raise Refused(self.refused)
         return self.run(**params).shown()
 
     def run(self, argv, name=None, parent=None, **facts):
         with self.lock:
-            if name and not re.fullmatch(r"(?!t[0-9])[a-z0-9][a-z0-9._-]{0,31}", name):
+            if name and not re.fullmatch(r"(?!t[0-9][0-9a-z]*$)[a-z0-9][a-z0-9._-]{0,31}", name):
                 raise Refused("invalid_params")
             if name in [each.facts["name"] for each in self.live.values() if each.facts["name"]]:
                 raise Refused("name_taken")
@@ -118,6 +124,7 @@ class Core:
                 break
             terminal.output += data
         terminal.program.wait()
+        time.sleep(self.slow)
         with self.lock:
             if self.live.get(address) is not terminal:
                 return
@@ -128,8 +135,11 @@ class Core:
 
     def kill(self, address, number=15):
         terminal = self.live.get(address)
-        if terminal:
-            os.killpg(terminal.program.pid, number)
+        try:
+            if terminal:
+                os.killpg(terminal.program.pid, number)
+        except ProcessLookupError:
+            pass  # It ended a moment ago.
 
     def agent(self, app="claude", **facts):
         """Start a program that reports a status in a tab, as an agent does."""

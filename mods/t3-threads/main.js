@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, checking, exec, notify, props, readTextFile, run, settings, spaces, terminals, theme, window } from "herdr";
-import { OTHERS, STATUS, answerOf, groupsOf, labelOf, linkOf, messageOf, needsYou, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "./model.js";
+import { OTHERS, STATUS, answerOf, groupsOf, labelOf, linkOf, messageOf, needsYou, partsOf, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "./model.js";
 
 const MOD = "mods/t3-threads";
 const POLL = 5000;
@@ -13,7 +13,7 @@ const file = name => readTextFile(`${appHome()}/${MOD}/${name}`);
 // Each file is a module for the files after it. The last one is the program.
 const SOURCES = ["reader.py", "hermes.py", "threads.py"];
 const RUN = `import json, sys, types
-given = json.loads(sys.argv[1])
+given = json.loads("".join(sys.argv[1:]))
 for name, source in given["sources"]:
     module = sys.modules[name[:-3]] = types.ModuleType(name[:-3])
     exec(compile(source, name, "exec"), module.__dict__)
@@ -23,7 +23,7 @@ sys.exit(module.main(json.dumps(given["input"])))`;
  *  no copy of a program on that machine. `-I` keeps the folders of that machine out of the program. */
 async function readThreads(input, machine) {
   const sources = await Promise.all(SOURCES.map(async name => [name, await file(name)]));
-  const result = await exec("python3", ["-I", "-c", RUN, JSON.stringify({ sources, input })], { on: machine, timeout: 20000 })
+  const result = await exec("python3", ["-I", "-c", RUN, ...partsOf({ sources, input })], { on: machine, timeout: 20000 })
     .catch(error => { throw { error: String(error?.message ?? error) }; });
   if (result.code !== 0) throw result;
   return answerOf(result.stdout);
@@ -51,7 +51,7 @@ export default class T3Threads extends View {
       if (this.reads || waits) this.update(cx); // A warning also shows while there is no new answer.
       else this.read(cx);
     });
-    this.read(cx);
+    if (window()?.visible !== false) this.read(cx);
   }
 
   read(cx) {

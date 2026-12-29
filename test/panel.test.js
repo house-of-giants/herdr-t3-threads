@@ -78,14 +78,15 @@ test("with a machine in the settings, one program runs there and gets its termin
   assert.ok(find(panel.render(), "group-box/t1"));
 });
 
-test("the program that the panel sends runs without a file of the mod", async () => {
+test("the program that the panel sends runs without a file of the mod, also with many long terminals", async () => {
+  herdr.settings = '{"data": "/no/such/文件夹 🎉"}';
+  const program_of = { key: "hermes", name: "Hermes" }, argv = ["hermes", "é".repeat(3900)];
+  herdr.terminals = Array.from({ length: 60 }, (_, index) => ({ address: `t${index}`, created_ms: 5, program: program_of, foreground: { pid: 7, argv } }));
   herdr.files = name => readFile(new URL(name.split("/").pop(), folder), "utf8");
   await start(answer());
   const [[program, given]] = herdr.execs;
-  const options = JSON.parse(given[3]);
-  options.input = { data: "/no/such/folder", terminals: [] };
-  const said = execFileSync(program, [...given.slice(0, 3), JSON.stringify(options)], { cwd: "/", encoding: "utf8" });
-  assert.deepEqual(JSON.parse(said), { state: "not_found", data: "/no/such/folder" });
+  const said = execFileSync(program, given, { cwd: "/", encoding: "utf8" });
+  assert.deepEqual(JSON.parse(said), { state: "not_found", data: "/no/such/文件夹 🎉" });
 });
 
 test("a change of the settings removes the list of the old T3 Code", async () => {
@@ -97,12 +98,14 @@ test("a change of the settings removes the list of the old T3 Code", async () =>
 
 test("the panel reads at each tick, but not while the window is hidden", async () => {
   await start(answer());
+  const hidden = async () => { reset(); herdr.visible = false; new T3Threads().init({}, cx); await settled(); return herdr.execs.length; };
   const reads = async visible => {
     Object.assign(herdr, { visible, execs: [] });
     await tick();
     return herdr.execs.length;
   };
   assert.deepEqual([await reads(true), await reads(false), await reads(false), await reads(true)], [1, 0, 0, 1]);
+  assert.equal(await hidden(), 0, "a panel that starts in a hidden window waits");
 });
 
 test("only a change draws the window again", async () => {

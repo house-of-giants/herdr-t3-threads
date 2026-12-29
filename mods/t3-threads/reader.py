@@ -198,26 +198,26 @@ def record_of(folder, thread_id):
     try:
         with open(path, encoding="utf-8") as file:
             record = json.load(file)
-            written = os.fstat(file.fileno()).st_mtime
     except (OSError, ValueError):
         return None
     if not isinstance(record, dict):
         return None
-    texts = {key: value if isinstance(value, str) else None
-             for key, value in ((key, record.get(key)) for key in ("terminal", "agent", "session"))}
-    return {**texts, "written": int(written * 1000)}
+    kinds = {"terminal": str, "created": int, "agent": str, "session": str}
+    return {key: record.get(key) if isinstance(record.get(key), kind) else None for key, kind in kinds.items()}
 
 
 def load(path):
-    """Read a small T3 state file. Give None when it is missing, and an empty object when it is damaged."""
+    """Read a small T3 state file. Give None when it is missing. A damaged file is an error of the read."""
     try:
         with open(path, encoding="utf-8") as file:
             value = json.load(file)
-            return value if isinstance(value, dict) else {}
     except FileNotFoundError:
         return None
-    except (OSError, ValueError):
-        return {}
+    except ValueError as error:
+        raise ValueError(f"{os.path.basename(path)} is damaged") from error
+    if not isinstance(value, dict):
+        raise ValueError(f"{os.path.basename(path)} is damaged")
+    return value
 
 
 def text_in(state, key):
@@ -226,12 +226,12 @@ def text_in(state, key):
 
 
 def is_running(server):
-    """Tell if the T3 server runs. Give None when its state file has no process number."""
+    """Tell if the T3 server runs."""
     if server is None:
         return False  # T3 removes the file when it stops.
     pid = server.get("pid")
     if type(pid) is not int or pid <= 0:
-        return None
+        raise Unsupported("server-runtime.json has no pid")
     try:
         os.kill(pid, 0)  # Signal 0 only asks if the process is there.
     except ProcessLookupError:
@@ -244,8 +244,6 @@ def is_running(server):
 def document(data, records, now):
     state = os.path.join(data, "userdata")
     database = os.path.join(state, "statev2.sqlite")
-    server = load(os.path.join(state, "server-runtime.json"))
-    known = server or {}
     try:
         os.stat(database)  # An error other than a missing file goes to the caller.
     except FileNotFoundError:
@@ -253,9 +251,12 @@ def document(data, records, now):
             return {"state": "unsupported", "reason": "This T3 Code version has only the old database, state.sqlite."}
         home = os.path.expanduser("~")
         return {"state": "not_found", "data": "~" + data[len(home):] if data.startswith(home + os.sep) else data}
+    server = load(os.path.join(state, "server-runtime.json"))
+    known = server or {}
     try:
         with open(os.path.join(state, "environment-id"), encoding="utf-8") as file:
             environment = file.read().strip()
+        running = is_running(server)
         rows, requests, parents = read(database)
         if any(row[9] != "object" for row in rows):
             raise Unsupported("a thread has no lineage")
@@ -269,11 +270,10 @@ def document(data, records, now):
             continue
         if status in LEAVES_AFTER_VISIT and is_seen(ended, visited):
             continue
-        times = [each for _, each in asked if time_of(each)]
+        times = sorted((each for _, each in asked if time_of(each)), key=time_of)
         threads.append({"id": thread_id, "title": clean(title) or "Untitled", "project": clean(project or "") or None,
-                        "status": status, "since": min(times, key=time_of) if times else ended,
+                        "status": status, "since": times[0] if times else ended, "asked": times,
                         "record": record_of(records, thread_id)})
     return {"state": "ok", "environment": environment, "origin": text_in(known, "origin"),
             "app": os.path.exists(os.path.join(state, "desktop-host-scope")),
-            "running": is_running(server), "threads": threads}
-
+            "running": running, "threads": threads}

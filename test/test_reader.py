@@ -264,7 +264,7 @@ class Source(ReaderTest):
             with self.subTest(name):
                 t3 = T3(os.path.join(self.home, name))
                 t3.thread("a", "running")
-                t3.write("server-runtime.json", '{"serverVersion": "9.9.9"}')
+                t3.write("server-runtime.json", json.dumps({"pid": os.getpid(), "serverVersion": "9.9.9"}))
                 self.assertEqual(self.read(data=t3.data)["state"], "ok")
                 t3.con.executescript(change)
                 t3.con.close()
@@ -311,11 +311,21 @@ class Source(ReaderTest):
     def test_the_document_tells_how_to_open_a_thread_and_if_t3_runs(self):
         ended = subprocess.Popen(["true"])
         ended.wait()
-        for pid, is_running in ((os.getpid(), True), (ended.pid, False), (None, None), (True, None)):
+        for pid, is_running in ((os.getpid(), True), (ended.pid, False)):
             self.t3.write("server-runtime.json", json.dumps({"pid": pid, "origin": "http://127.0.0.1:3773"}))
             document = self.read()
             self.assertEqual((document["environment"], document["origin"], document["app"], document["running"]),
                              ("env-1", "http://127.0.0.1:3773", False, is_running))
+
+    def test_a_state_file_that_does_not_say_if_t3_runs_never_gives_a_list(self):
+        self.t3.thread("a", "running")
+        for text in ("{", "[]", ""):
+            self.t3.write("server-runtime.json", text)
+            result = self.run_reader()
+            self.assertEqual((result.returncode, "server-runtime.json is damaged" in result.stderr), (1, True), text)
+        for pid in (None, True, "5", 0):
+            self.t3.write("server-runtime.json", json.dumps({"pid": pid}))
+            self.assertEqual(self.read()["state"], "unsupported", pid)
 
     def test_the_file_that_each_desktop_version_writes_tells_that_the_app_is_there(self):
         """T3 Code 0.1.17 does not write desktop-last-started-version, but an update can leave an old one."""

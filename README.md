@@ -50,7 +50,7 @@ The list has top-level threads. It hides archived, deleted, settled and snoozed 
 
 To hide one row, open it and press Ctrl+C. It stays away until its thread changes, or until you start the program again.
 
-If T3 Code stops, or if an update changes its data, all rows go away and the title of the tab says why.
+If T3 Code stops, or if an update changes its data, all rows go away and the title of the tab says why. The title also says when Herdr cannot show a thread.
 
 ## Options
 
@@ -87,13 +87,15 @@ The record is a small JSON file on the machine that has T3 Code. Any program can
 ```sh
 ~/.local/state/herdr-t3-threads/THREAD_ID.json
 
-{"terminal": "t7"}
+{"terminal": "t7", "created": 1764547200000}
 {"agent": "hermes", "session": "SESSION_ID"}
 ```
 
+`created` is the start of the terminal, `created_ms` in the output of `hc get t7 --json`. It is necessary because an address can come back, and two Herdr sessions can have the same address.
+
 The agent must run on the machine that has T3 Code.
 
-Sessions work for Hermes Agent only. Other agents can use the terminal. To add sessions for another agent, write a file with the same function as `hermes.py`, and add it to `AGENTS` in `threads.py`. The panel also needs its name in `SOURCES` in `main.js`.
+Sessions work for Hermes Agent only. Other agents can use the terminal. To add sessions for another agent, write a file with the same function as `hermes.py`, and add it to `AGENTS` in `threads.py`. The panel also needs the file in `SOURCES` in `main.js`, and the agent in `WITH_SESSIONS` in `model.js`.
 
 ## The panel (optional)
 
@@ -101,7 +103,7 @@ The panel is a Herdr mod. It shows the full titles and the exact status of all t
 
 ![The panel as a dialog](panel.png)
 
-Copy it on the computer that shows Herdr:
+Install it on the computer that shows Herdr. If T3 Code is on another machine, first get the files on this computer too, with the `git clone` command from [Start](#start). Then copy the folder:
 
 ```sh
 mkdir -p ~/.config/herdr-app/mods
@@ -128,7 +130,9 @@ With T3 Code on the same computer and in its default directory, there is nothing
 
 With 50 threads, all of it together used about 35 MB of memory with GNU `cat`, and about 160 MB on Ubuntu 26.04, where `cat` is a larger program. The programs and herdr-core used less than 1% of one processor core.
 
-The panel starts `python3` every 5 seconds, and only while the window is visible. Each open panel reads for itself. With `machine` set, Herdr runs the program there. The source goes there as an argument, so no file stays on that machine.
+`record.py` asks `hc` for the start of a terminal, and writes one file.
+
+The panel starts `python3` every 5 seconds, and only while the window is visible. Each open panel reads for itself. With `machine` set, Herdr runs the program there. The source goes there in the arguments, so no file stays on that machine. The arguments also have the numbers and addresses of your terminals there, and for Hermes the command line.
 
 Both read these files and write to none of them:
 
@@ -137,7 +141,7 @@ Both read these files and write to none of them:
 - The records in `~/.local/state/herdr-t3-threads`.
 - For Hermes only, `~/.hermes/terminal-sessions` and the links between sessions in `~/.hermes/state.db`. Hermes starts a new session id when it compresses a long conversation, and these links connect the two.
 
-`sidebar.py` keeps a lock and its pipes in one folder beside the records. Nothing here sends telemetry or has controls that change a thread or an agent. The only network use is a click on a link, and the connection that Herdr has to your machines.
+`sidebar.py` keeps a lock and its pipes in one folder beside the records. If something removes this folder, the program ends. Nothing here sends telemetry or has controls that change a thread or an agent. The only network use is a click on a link, and the connection that Herdr has to your machines.
 
 ## Limits
 
