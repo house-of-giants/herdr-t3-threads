@@ -74,11 +74,17 @@ def sessions_of(file, terminals, is_named):
         return {}
 
 
-def read(data, terminals, finder=None):
-    """Give the document of reader.py, with an `agent` in each thread. A record of record.py comes before a found agent."""
+def read(data, terminals, finder=None, detects=True):
+    """Give the document of reader.py, with an `agent` in each thread. A record of record.py comes before a found agent.
+
+    With `finder`, find the agents first. Without `detects`, use only the records.
+    """
     data = os.path.expanduser(data or os.environ.get("T3CODE_HOME") or "~/.t3")
     document = reader.document(data, os.path.expanduser(reader.RECORDS), datetime.now(timezone.utc))
     threads = document.get("threads", [])
+    if not detects:
+        for thread in threads:
+            thread["found"] = None
     named = {SAME.get(each["agent"], each["agent"]) for thread in threads
              if (each := thread["record"] or thread["found"]) and each["session"]}
     sessions = {agent: sessions_of(file, [each for each in terminals if SAME.get(each["agent"], each["agent"]) == agent and each["pid"]], agent in named)

@@ -125,7 +125,8 @@ These threads have no certain proof, and so no agent:
 
 - **Codex with its shared background server.** A Codex that you installed by itself can use one server for all its tabs, and nothing tells which tab has which session. Start it with `codex --no-daemon`. Herdr does that when it starts Codex. With the server, do not use `record.py` without options either, because the server gives each command the terminal of the tab that started the server.
 - **A command in the background**, for example `run_in_background` of Claude Code, or a command that Claude Code moves to the background because it needs too long. The output is then not the result of the command.
-- **A start together with a command that can print other thread ids**, for example `t3 thread start …; t3 thread list` or `t3 thread start … || cat notes.txt` as one command. The start can fail, and the id in the output is then of another thread. The program knows some common commands that are fine, such as `cd`, `echo`, `git status`, `jq` and `tail` on the output of the start, and a short `python3 -c` that only reads JSON. With any other command in the same call, the thread has no agent.
+- **A start together with a command that can print other thread ids**, for example `t3 thread start …; t3 thread list` or `t3 thread start … || cat notes.txt` as one command. The start can fail, and the id in the output is then of another thread. The program knows a small number of commands that are fine, such as `cd`, `echo`, `git status`, `jq` and `tail` on the output of the start, and a short `python3 -c` that only reads JSON. They must name no file, and use no wildcard outside quotes and no variable that the same call did not set. With any other command in the call, for example `npm test` or `ls`, the thread has no agent.
+- **`--wait` with a filter**, for example `t3 thread start --wait … | tail -n 1`, or with more than one start in the same command. The reply of the thread is then in the same output, and can name other threads. `--wait` alone is fine.
 - **A start in a script file.** The log has only the name of the script.
 - **A thread that an agent starts with the MCP tools of T3 Code**, and not with the command `t3`.
 - **Pi with an older herdr-core.** Since herdr-core 0.1.23, Herdr knows the session of Pi. With 0.1.14, the program can see it only while Pi runs a command, and only on Linux. After a start, a thread of Pi has no agent until Pi runs a command that needs a quarter of a second. After `/new`, the threads of the earlier session stay below Pi until then. `t3 thread start` needs longer than that. The panel does not know the session of Pi there.
@@ -139,7 +140,7 @@ If a session is open in two tabs, its threads have no agent until you close one 
 python3 ~/herdr-t3-threads/mods/t3-threads/sidebar.py setup --no-detect
 ```
 
-The program then reads no session log, and removes what it found before. Add your other [options](#options) to the command. Only threads with a record have an agent then.
+The program then reads no session log, removes what it found before, and does not use what another Herdr session of yours finds. Add your other [options](#options) to the command. Only threads with a record have an agent then.
 
 ### All other agents
 

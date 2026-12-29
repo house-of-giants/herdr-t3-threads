@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import stat
 import time
 
 import reader
@@ -24,6 +25,15 @@ def start_of(pid):
             return int(file.read().rpartition(")")[2].split()[19])
     except (OSError, ValueError, IndexError):
         return None
+
+
+def open_file(path):
+    """Open a file to read it. Another kind of file, such as a pipe, is an OSError and does not wait."""
+    handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        raise OSError("not a file")
+    return open(handle, "rb")
 
 
 def children_of(pid):
@@ -45,22 +55,35 @@ def resume_commands():
     found = {}
     for path in glob.glob(os.path.join(glob.escape(state), "herdr-core", "*", "terminals.json")):
         try:
-            with open(path, encoding="utf-8") as file:
+            with open_file(path) as file:
                 terminals = json.load(file)["terminals"].values()
         except Exception:  # The file is not there, or it has another form.
             continue
         for terminal in terminals:
             try:
-                for pid, word in terminal["resume"]["words"].items():
-                    record = word["record"]
-                    if record is None:
-                        found.setdefault(int(pid), None)
-                    # Another program can have the number of a program that ended.
-                    elif start_of(pid) in (None, record["owner"]["start"]):
-                        found[int(pid)] = argv if isinstance(argv := record["argv"], list) and all(isinstance(each, str) for each in argv) else None
+                words = [(int(pid), word) for pid, word in terminal["resume"]["words"].items() if pid.isdecimal()]
             except Exception:  # The state of herdr-core is not a public form.
                 continue
+            for pid, word in words:
+                argv = argv_in(word, start_of(pid))
+                if argv:
+                    found[pid] = argv
+                elif argv is not False:
+                    found.setdefault(pid, None)
     return found
+
+
+def argv_in(word, start):
+    """Give the arguments that herdr-core has for a process with this start, or None. A record of an earlier process gives False."""
+    try:
+        # Another program can have the number of a program that ended.
+        record = word["record"]
+        if start not in (None, record["owner"]["start"]):
+            return False
+        argv = record["argv"]
+        return argv if all(isinstance(each, str) for each in argv) and isinstance(argv, list) else None
+    except (KeyError, TypeError):  # The program has no session now, or the record has an unknown form.
+        return None
 
 
 def option(argv, *names):
@@ -102,7 +125,7 @@ def calls(path, state, events, until):
     line, and the open calls without their commands. At the time `until`, stop. The next read goes on from there.
     """
     try:
-        file = open(path, "rb")
+        file = open_file(path)
     except OSError:
         return
     with file:
@@ -132,7 +155,9 @@ def complete(line, waiting, events):
     found = []
     try:
         for kind, name, text, moment in events(json.loads(line)):
-            key = str(name).encode()
+            if not isinstance(name, str):
+                continue
+            key = name.encode()
             if kind == "call" and (start := shell.start_in(text)):
                 waiting[key] = start, moment
             elif kind == "result" and key in waiting:

@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -196,6 +197,30 @@ class Pi(AgentTest):
         self.log(ONE, self.call(5, command="t3 thread \\\n  start . hi"), self.result(7))
         self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 5, 7, "done")])
 
+    def test_the_result_of_another_call_is_not_the_result_of_a_call_with_a_strange_id(self):
+        self.log(ONE, self.call(5, 1), self.call(5, "1", "t3 thread list"), self.result(7, "1"), self.call(8, None), self.result(9, None))
+        self.assertEqual(self.calls(pi, ONE), [])
+
+    def test_a_call_beside_a_call_with_a_strange_id_counts(self):
+        both = self.call(5, 1)
+        both["message"]["content"] += self.call(5, "c2")["message"]["content"]
+        self.log(ONE, both, self.result(7, "c2"))
+        self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 5, 7, "done")])
+
+    def test_a_log_that_is_a_pipe_does_not_stop_the_read(self):
+        path = self.log(ONE)
+        os.unlink(path)
+        os.mkfifo(path)
+        writer = threading.Timer(3, lambda: os.close(os.open(path, os.O_RDWR)))  # The test ends also when the read waits.
+        writer.start()
+        self.addCleanup(writer.cancel)
+        begin = time.monotonic()
+        self.assertEqual(self.calls(pi, ONE), [])
+        self.assertLess(time.monotonic() - begin, 2)
+        os.unlink(path)
+        self.log(ONE, self.call(5), self.result(7))
+        self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 5, 7, "done")])
+
     def test_a_long_log_does_not_take_all_the_time_of_a_read(self):
         self.log(ONE, *[self.call(5, f"c{each}") for each in range(50)], *[self.result(7, f"c{each}") for each in range(50)])
         self.assertEqual(list(pi.calls(ONE, self.memory.setdefault(ONE, {}), time.monotonic())), [])
@@ -264,6 +289,11 @@ class Codex(AgentTest):
         self.assertEqual(codex.sessions([terminal(tab)]), {})
         self.assertEqual(codex.sessions([terminal(server)]), {"t1": [ONE, TWO]})
 
+    def test_the_shared_server_that_a_tab_started_is_not_the_session_of_that_tab(self):
+        server = self.process(self.OPEN, "a", self.log(ONE), "a", self.log(TWO), "app-server")
+        with unittest.mock.patch.object(codex.logs, "children_of", return_value=[server]):
+            self.assertEqual(codex.sessions([terminal(os.getpid())]), {})
+
     def test_without_proc_lsof_gives_the_session(self):
         pid = self.process(self.OPEN, "a", self.log(ONE), "r", self.log(TWO))
         with unittest.mock.patch.object(codex.reader, "PROC", "/no-proc"):
@@ -306,11 +336,39 @@ class Hermes(AgentTest):
         self.assertEqual(self.calls(hermes, "s1"), [("s1", 1, 5, 7, "done")])
         self.assertEqual(self.calls(hermes, "s1"), [])
 
+    def test_a_locked_database_does_not_take_the_time_of_a_read(self):
+        self.con.commit()
+        self.con.execute("begin exclusive")
+        begin = time.monotonic()
+        self.assertEqual(hermes.family(self.home, "s1"), ["s1"])
+        with self.assertRaises(sqlite3.Error):
+            self.calls(hermes, "s1")
+        self.assertLess(time.monotonic() - begin, 1.5)
+
     def test_a_branch_does_not_have_the_calls_that_it_copied(self):
         for second, name in (5, "c1"), (12, "c2"):
             self.call(second, name, "s2")
             self.result(second + 1, name, "s2")
         self.assertEqual(self.calls(hermes, "s2"), [("s2", 1, 12, 13, "done")])
+
+    def test_many_calls_do_not_take_all_the_time_of_a_read_and_a_very_long_one_is_not_read(self):
+        for number in range(20):
+            self.call(5, f"c{number}")
+            self.result(7, f"c{number}")
+        self.call(8, "long", arguments=json.dumps({"command": START, "note": "x" * 2_000}))
+        self.result(9, "long")
+        self.call(8, "result")
+        self.result(9, "result", content=json.dumps({"output": "x" * 2_000}))
+        with unittest.mock.patch.object(logs, "LONGEST", 1000):
+            reads, opened = [], []
+            while len(reads) < 100 and (not reads or self.memory["s1"].get("done") is None):
+                state = self.memory.setdefault("s1", {})
+                with unittest.mock.patch.object(hermes.time, "monotonic", side_effect=[0] + [2] * 99):  # Each read has time for one step.
+                    reads.append([each[3] for each in hermes.calls("s1", state, 1)])
+                opened.append(len(state["open"]))
+        self.assertEqual([each for read in reads for each in read if each], ["done"] * 20)
+        self.assertLessEqual(max(map(len, reads)), 1)
+        self.assertLess(opened[0], 5)  # The first read did not go through all calls.
 
     def test_a_message_with_an_unknown_form_gives_no_call_and_no_error(self):
         self.call(5, "c1", arguments='"t3 thread start"')
@@ -326,8 +384,13 @@ class Hermes(AgentTest):
         self.resume(os.getpid(), ["/opt/hermes", "-p", "default", "--cli", "--resume", "s2"])
         given = {**terminal(os.getpid()), "argv": ["hermes", "--resume", "s1"]}
         self.assertEqual(hermes.sessions([given]), {"t1": ["s2"]})
-        self.resume(os.getpid(), "hermes --resume s1")  # An unknown form.
-        self.assertEqual(hermes.sessions([given]), {})
+        start = logs.start_of(os.getpid())
+        for strange in ({}, 7, {"owner": {"start": start}}, {"owner": {"start": start}, "argv": []}, {"owner": {"start": start}, "argv": "hermes --resume s1"}):
+            self.write("state/herdr-core/default/terminals.json", {"terminals": {"1": {"resume": {"words": {str(os.getpid()): {"record": strange}}}}}})
+            self.assertEqual(hermes.sessions([given]), {}, strange)
+        self.write("state/herdr-core/default/terminals.json", {"terminals": {"1": {"resume": {"words": {
+            "bad": 1, str(os.getpid()): {"record": {"owner": {"start": start}, "argv": ["hermes", "--resume", "s2"]}}}}}}})
+        self.assertEqual(hermes.sessions([given]), {"t1": ["s2"]})
         self.resume(os.getpid(), None)  # The session ended, and the option still has its first value.
         self.assertEqual(hermes.sessions([given]), {})
 

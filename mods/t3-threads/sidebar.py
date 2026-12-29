@@ -654,7 +654,7 @@ class Reads:
 
     def work(self, terminals, result):
         try:
-            result.append((threads.read(self.data, terminals, self.finder), None))
+            result.append((threads.read(self.data, terminals, self.finder, detects=bool(self.finder)), None))
         except Exception as error:  # `read` raises it again in the main thread.
             result.append((None, error))
 
@@ -668,9 +668,9 @@ def finder_for(options):
     return finder.Finder(threads.AGENTS, folder)
 
 
-def run(core, sidebar, status, options, folder, lock):
+def run(core, sidebar, status, options, folder, lock, finder):
     good = full = time.monotonic()  # The times of the last good read of T3 Code, and of the last time that no row was missing.
-    failure, reads = None, Reads(options.data, finder_for(options))  # `failure` is the reason why the last read or the last start had no answer.
+    failure, reads = None, Reads(options.data, finder)  # `failure` is the reason why the last read or the last start had no answer.
 
     hint = ""  # What the last good read says about the threads without an agent.
 
@@ -747,12 +747,12 @@ def serve(options, folder):
             shutil.rmtree(os.path.join(folder, name))  # A program that ended with `kill -9` left its pipes.
     # Each program has its own folder. Thus it can never remove a pipe of another program.
     pipes = tempfile.mkdtemp(prefix="pipes-", dir=folder)
-    core, status = Core(service.socket_of_core()), Status(folder)
+    core, status, found = Core(service.socket_of_core()), Status(folder), finder_for(options)
     sidebar = Sidebar(core, pipes)
     try:
         with Keys():
             wait_for_old_rows(core, status, lock, folder)
-            run(core, sidebar, status, options, folder, lock)
+            run(core, sidebar, status, options, folder, lock, found)
     except Exception as error:
         status.show("error", "The program had an error and ended", f"{type(error).__name__}: {reader.clean(str(error))}")
         raise

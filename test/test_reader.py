@@ -18,6 +18,16 @@ import reader  # noqa: E402
 LONG_AGO, FAR_AHEAD = "2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z"
 
 
+class RecordTest(unittest.TestCase):
+    def test_a_record_that_is_not_json_or_that_is_too_deep_is_no_record(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for text, wanted in (('{"terminal": "t1"}', "t1"), ("[" * 200_000, None), ("{", None), ("[]", None)):
+                with open(os.path.join(folder, "one.json"), "w") as file:
+                    file.write(text)
+                record = reader.record_of(folder, "one")
+                self.assertEqual(record and record["terminal"], wanted, text[:20])
+
+
 class ReaderTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

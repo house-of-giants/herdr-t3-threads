@@ -14,7 +14,7 @@ def home():
 def session_of(pid):
     """Give the session of a process, or None. Claude Code keeps a small file for each of its processes."""
     try:
-        with open(os.path.join(home(), "sessions", f"{pid}.json"), encoding="utf-8") as file:
+        with logs.open_file(os.path.join(home(), "sessions", f"{pid}.json")) as file:
             facts = json.load(file)
         process = reader.process_of(pid)
         # A file that is older than the process is from an earlier process with the same number.

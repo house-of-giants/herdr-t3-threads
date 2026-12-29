@@ -41,12 +41,24 @@ def written_by(pid):
     return found
 
 
+def is_server(pid):
+    """Tell if a process is the shared server. The first tab starts it, and it has the logs of all tabs."""
+    try:
+        with open(f"{reader.PROC}/{pid}/cmdline", "rb") as file:
+            return b"app-server" in file.read().split(b"\0")
+    except OSError:
+        return False
+
+
 def sessions(terminals):
     """Give {address: [session ids]} for terminals of Codex. A Codex with subagents has more than one session."""
     found = {}
+    paths.clear()
     for terminal in terminals:
         # An npm package starts the program of Codex as a child.
         for pid in [terminal["pid"], *logs.children_of(terminal["pid"])]:
+            if is_server(pid):
+                continue
             logs_of_it = {LOG.fullmatch(os.path.basename(path)): path for path in written_by(pid)}
             ids = {match[1]: path for match, path in logs_of_it.items() if match}
             if ids:

@@ -60,10 +60,10 @@ def breadcrumb(home, tty, started):
     """
     try:
         name = "tty-dev-" + tty.replace("/", "-")
-        with open(os.path.join(home, "terminal-sessions", name), encoding="utf-8") as file:
+        with logs.open_file(os.path.join(home, "terminal-sessions", name)) as file:
             crumb = json.load(file)
         return crumb["session_id"] if crumb["ts"] >= started else None
-    except (OSError, ValueError, KeyError, TypeError):
+    except Exception:  # The file is not there, or it has another form.
         return None
 
 
@@ -90,7 +90,7 @@ def resumed(argv):
 
 
 def connect(home):
-    return sqlite3.connect(f"file:{urllib.parse.quote(os.path.join(home, 'state.db'))}?mode=ro", uri=True, timeout=2)
+    return sqlite3.connect(f"file:{urllib.parse.quote(os.path.join(home, 'state.db'))}?mode=ro", uri=True, timeout=0.5)
 
 
 def family(home, session):
@@ -132,9 +132,9 @@ def sessions(terminals):
 
 # A branch has a copy of the older calls. They are older than its start.
 CALLS = """select m.id, m.tool_calls, m.timestamp from messages m join sessions s on s.id = m.session_id
-where m.session_id = ? and m.id > ? and m.role = 'assistant' and m.tool_calls like '%thread%start%'
+where m.session_id = ? and m.id > ? and length(m.tool_calls) < ? and m.role = 'assistant' and m.tool_calls like '%thread%start%'
   and m.timestamp >= s.started_at order by m.id"""
-RESULT = """select content, timestamp from messages
+RESULT = """select case when length(content) < ? then content end, timestamp from messages
 where session_id = ? and id > ? and role = 'tool' and tool_call_id = ? order by id limit 1"""
 
 
@@ -145,19 +145,23 @@ def calls(session, memory, until):
     con = connect(folder())
     con.text_factory = lambda text: text.decode("utf-8", "replace")
     try:
-        last, waiting = memory.get("last", 0), memory.setdefault("open", {})
+        waiting = memory.setdefault("open", {})
         newest = con.execute("select max(id) from messages where session_id = ?", (session,)).fetchone()[0] or 0
-        if newest == last:
+        if newest == memory.get("done"):  # The last read did all of its work, and there is no new message.
             return
-        for row, text, begin in con.execute(CALLS, (session, last)).fetchall():
-            for name, start in starts_of(text):
-                waiting[name] = row, start, begin
-        memory["last"] = newest
+        for row, text, begin in con.execute(CALLS, (session, memory.get("last", 0), logs.LONGEST)):
+            memory["last"] = row
+            waiting.update({name: (row, start, begin) for name, start in starts_of(text)})
+            if time.monotonic() > until:
+                return
         for name, (row, start, begin) in list(waiting.items()):
-            result = con.execute(RESULT, (session, row, name)).fetchone()
+            result = con.execute(RESULT, (logs.LONGEST, session, row, name)).fetchone()
             if result:
                 del waiting[name]
                 yield start, begin, result[1], output_of(result[0])
+                if time.monotonic() > until:
+                    return
+        memory["last"] = memory["done"] = newest
     finally:
         con.close()
 

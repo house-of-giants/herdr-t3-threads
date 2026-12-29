@@ -404,8 +404,8 @@ class Detection(SidebarTest):
     def test_a_slow_read_does_not_put_the_row_below_the_agent_that_took_the_terminal(self):
         agent = self.claude("s1")
         mark = os.path.join(self.home, "slow")
-        slow = ("import os, time; read = sidebar.threads.read; sidebar.threads.read = lambda *given: "
-                f"(read(*given), os.path.exists({mark!r}) and (os.rename({mark!r}, {mark + '-2'!r}), time.sleep(2.5)))[0]; ")
+        slow = ("import os, time; read = sidebar.threads.read; sidebar.threads.read = lambda *given, **more: "
+                f"(read(*given, **more), os.path.exists({mark!r}) and (os.rename({mark!r}, {mark + '-2'!r}), time.sleep(2.5)))[0]; ")
         self.start_program(code=PROGRAM.replace("sys.exit(", f"sidebar.OLD = 30; {slow}sys.exit("))
         self.until([agent], self.parents)
         open(mark, "w").close()
@@ -451,6 +451,12 @@ class Detection(SidebarTest):
         self.until("1 active thread.", lambda: self.said("status")[1].split("\n")[1])
         self.reads(3)
         self.assertEqual((self.parents(), os.path.exists(self.found)), ([], False))
+        # The program of another Herdr session has the same folder, and can find agents.
+        os.makedirs(self.found)
+        with open(os.path.join(self.found, self.THREAD.replace(":", "%3A") + ".json"), "w", encoding="utf-8") as file:
+            json.dump({"agent": "claude-code", "session": "s1"}, file)
+        self.reads(3)
+        self.assertEqual(self.parents(), [])
         self.assertEqual(os.stat(log).st_atime, 1)
         with open(log, "rb") as file:
             file.read()
@@ -1060,7 +1066,7 @@ class Limits(BackgroundTest):
         """
         mark = os.path.join(self.home, "slow")
         slow = ("import os, time; read = sidebar.threads.read; "
-                f"sidebar.threads.read = lambda *given: (os.path.exists({mark!r}) and time.sleep(4)) or read(*given); ")
+                f"sidebar.threads.read = lambda *given, **more: (os.path.exists({mark!r}) and time.sleep(4)) or read(*given, **more); ")
         def damage_t3(): self.t3.write("server-runtime.json", "{")
         def silence_core(): self.core.silent = ("terminal.list",)
         def silence_t3(): open(mark, "w").close()
@@ -1106,7 +1112,7 @@ class Limits(BackgroundTest):
     def test_a_row_does_not_stay_below_another_agent_while_t3_gives_no_answer(self):
         mark = os.path.join(self.home, "slow")
         slow = ("import os, time; read = sidebar.threads.read; "
-                f"sidebar.threads.read = lambda *given: (os.path.exists({mark!r}) and time.sleep(6)) or read(*given); ")
+                f"sidebar.threads.read = lambda *given, **more: (os.path.exists({mark!r}) and time.sleep(6)) or read(*given, **more); ")
         for name, delay in (("before the read", 0), ("during the read", 1.5)):
             with self.subTest(name):
                 self.start_program(code=self.times(slow, OLD=30))
