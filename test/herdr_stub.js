@@ -37,6 +37,8 @@ function element() {
   return self;
 }
 export const find = (tree, key) => tree?.key === key ? tree : (tree?.content ?? []).map(each => find(each, key)).find(Boolean);
+/** Give all the texts of an element, in their order. */
+export const texts = tree => typeof tree === "string" ? [tree] : (tree?.content ?? []).flatMap(texts);
 
 export class View {}
 export { element as div, element as svg, element as image, element as h_flex, element as v_flex };

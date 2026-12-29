@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { beforeEach, test } from "node:test";
-import { cx, find, herdr, reset, settled, tick } from "./herdr_stub.js";
+import { cx, find, herdr, reset, settled, texts, tick } from "./herdr_stub.js";
 
 // Herdr supplies three modules by name. Point them to the small copy, and run the real main.js.
 const folder = new URL("../mods/t3-threads/", import.meta.url);
@@ -149,6 +149,20 @@ test("a click on a row of the old T3 Code does nothing while the panel reads the
   answers();
   await settled();
   assert.ok(find(panel.render(), "thread-a"));
+});
+
+test("an error of the old machine does not show with the name of the new one", async () => {
+  Object.assign(herdr, { settings: '{"machine": "old-box"}', fails: { code: 1, stdout: "", stderr: "disk error" } });
+  const panel = await start(answer());
+  const said = () => JSON.stringify(texts(panel.render()));
+  assert.match(said(), /on old-box.*disk error/);
+  herdr.wait = new Promise(() => {}); // The first read of the new machine does not end.
+  herdr.settings = '{"machine": "new-box"}';
+  for (const timer of herdr.timers) timer(cx);
+  while (herdr.execs.length < 2) await new Promise(setImmediate);
+  assert.match(said(), /on new-box.*Reading T3 Code/);
+  assert.doesNotMatch(said(), /disk error|Cannot read/);
+  herdr.tasks = [];
 });
 
 test("the panel reads at each tick, but not while the window is hidden", async () => {

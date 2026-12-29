@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """Show the active T3 Code threads in Herdr's list of agents.
 
-usage: sidebar.py [--data DIRECTORY] [--url ADDRESS]
+usage: sidebar.py setup [--data DIRECTORY] [--url ADDRESS]
+       sidebar.py status | tab | remove
+       sidebar.py run [--data DIRECTORY] [--url ADDRESS]
 
-Run it in a tab of Herdr, on the machine that has T3 Code. The tab becomes the agent "T3 threads".
-Each active thread gets a row below the agent that started it, or below this tab. Close the tab or
-press Ctrl+C to stop it. All rows then go away.
+  setup   start the program in the background, now and after each login
+  status  say what the program does now, and its last problem
+  tab     show the threads that have no agent in Herdr below this tab of Herdr
+  remove  stop the program, and undo `setup`
+  run     be the program. `setup` makes a service that runs this command
+
+Use it on the machine that has T3 Code. Each active thread gets a row below the agent that started
+it. The program needs no tab. Herdr shows a row only below an agent that has a tab. Thus the other
+threads need a tab with the command `tab`. That tab is the agent "T3 threads".
 
 A row is a small terminal that this program starts in herdr-core. Its program is `cat`, which prints
 what comes through a pipe. This program has the only other end of the pipe. Thus each row ends when
@@ -33,10 +41,14 @@ import urllib.parse
 from datetime import datetime, timezone
 
 import reader
+import service
 import threads
 
 POLL = 5  # Seconds between two reads.
 OLD = 12  # Seconds after which the last good answer is too old to show.
+ANSWER = 3  # Seconds to wait for an answer of herdr-core. A read that fails must end before the rows are too old.
+WAIT = 5  # Seconds that `setup` waits for the first read.
+LOOK = 1  # Seconds between two looks of the tab at the status.
 ENDING = 1  # Seconds to wait for the end of a row. herdr-core needs half a second if a program ignores its signal.
 
 WORDS = {"needs_you": "Needs you", "working": "Working", "waiting": "Waiting", "failed": "Failed",
@@ -46,7 +58,9 @@ STATES = {"needs_you": "blocked", "working": "working", "failed": "error"}
 
 # The shell opens the pipe for both directions first, because that never waits. If this program is gone
 # at that time, `cat` finds the end of the pipe at once.
-ROW = 'exec 4<>"$1" 3<"$1" 4>&- 5<>"$2"; stty -echo -icanon -ixon; cat </dev/tty >&5 & exec cat <&3'
+ROW = 'exec 4<>"$1" 3<"$1" 4>&- 5<>"$2"; stty -echo -icanon -ixon; "$3" </dev/tty >&5 & exec "$3" <&3'
+# Ubuntu 26.04 has two programs. `gnucat` needs about a tenth of the memory of its `cat`.
+CAT = shutil.which("gnucat") or "cat"
 PROGRAM, LABEL = "T3 thread", "t3-threads"  # The name of the program of a row, and the label of its terminal.
 FOCUS_REPORTS, FOCUS = "\x1b[?1004h", b"\x1b[I"
 
@@ -75,7 +89,7 @@ class Core:
         try:
             if not self.stream:
                 with socket.socket(socket.AF_UNIX) as connection:
-                    connection.settimeout(10)
+                    connection.settimeout(ANSWER)
                     connection.connect(self.path)
                     self.stream = connection.makefile("rwb")
             request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
@@ -99,7 +113,7 @@ class Core:
 
     def start(self, name, parent, pipes, thread_id):
         # `rm` removes the terminal when it ends. `no_notify` keeps notes about it out of the agent.
-        return self.call("terminal.run", argv=["sh", "-c", ROW, PROGRAM, *pipes], name=name, parent=parent,
+        return self.call("terminal.run", argv=["sh", "-c", ROW, PROGRAM, *pipes, CAT], name=name, parent=parent,
                          labels={LABEL: thread_id}, no_notify=True, rm=True)
 
 
@@ -259,8 +273,9 @@ def version_of(thread):
 class Sidebar:
     """Keep one row for each active thread."""
 
-    def __init__(self, core, address, folder):
-        self.core, self.address, self.folder = core, address, folder
+    def __init__(self, core, folder):
+        self.core, self.folder = core, folder
+        self.tab = None  # The address of the tab for the threads without an agent, if it is open.
         self.focus = Pipe(folder, 0)  # All rows write their focus reports here.
         self.keys = b""  # The end of the last read, because a report can come in two reads.
         self.rows = {}  # {thread id: Row}
@@ -295,8 +310,12 @@ class Sidebar:
         """After a failed read, end each row whose agent has another program in its terminal now."""
         for thread_id, row in list(self.rows.items()):
             parent = terminals.get(row.parent)
-            if parent and row.parent != self.address and agent_in(parent) != row.agent:
+            if parent and agent_in(parent) != row.agent:
                 self.end(thread_id)
+
+    def parent_of(self, thread):
+        """Give the terminal for the row of a thread, or None. Herdr shows a row only below an agent that has a tab."""
+        return thread["agent"] or self.tab
 
     def clear(self):
         for thread_id in list(self.rows):
@@ -349,12 +368,12 @@ class Sidebar:
         self.names = {each: name for each, name in self.names.items() if each in listed}
         for thread_id, row in list(self.rows.items()):
             thread = listed.get(thread_id)
-            if not thread or (thread["agent"] or self.address) != row.parent:
+            if not thread or self.parent_of(thread) != row.parent:
                 self.end(thread_id)  # herdr-core cannot give a terminal another parent.
         terminals = self.wait_for_ends(terminals)
         self.missing = None
         for thread in active:
-            if thread["id"] in self.closed:
+            if thread["id"] in self.closed or not self.parent_of(thread):
                 continue
             row = self.rows.get(thread["id"]) or self.start(thread, terminals)
             if row:
@@ -364,7 +383,7 @@ class Sidebar:
 
     def start(self, thread, terminals):
         """Start the row of a thread. If that is not possible now, give None and keep the reason."""
-        parent = terminals.get(thread["agent"] or self.address)
+        parent = terminals.get(self.parent_of(thread))
         if thread["id"] in map(thread_of, terminals.values()) or not parent:
             # A second row for the same thread is worse than no row until the next read.
             self.missing = "its old row did not end" if parent else "its agent ended"
@@ -410,47 +429,150 @@ def summary_of(active):
     return f"{count}, {urgent} need{'s' if urgent == 1 else ''} you." if urgent else f"{count}."
 
 
-class Tab:
-    """The tab of this program. It is the agent "T3 threads" in Herdr."""
+def hint_of(active, tab):
+    """Say how to see the threads that have no row, because no agent in Herdr started them and there is no tab."""
+    count = 0 if tab else sum(not thread["agent"] for thread in active)
+    if not count:
+        return ""
+    return (f"{count} of them {'has' if count == 1 else 'have'} no agent in Herdr."
+            f" To see {'it' if count == 1 else 'them'}, run this in a new tab of Herdr: {command_of('tab')}")
 
-    def __init__(self, command):
-        self.command, self.state, self.shown = command, None, None
 
-    def show(self, state, title, text):
-        lines = page(f"\x1b[1m{title}\x1b[22m", text, "", "To stop, close this tab or press Ctrl+C. The rows then go away.",
-                     "After a restart of the computer, start it again:", f"  {self.command}")
-        if (state, lines) == (self.state, self.shown):
+class Lock:
+    """A file that only one program can have. The system removes the lock when that program ends, also after `kill -9`."""
+
+    def __init__(self, path, owner, taken):
+        self.file = open(path, "a+", encoding="utf-8")
+        for _ in range(20):
+            try:
+                fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.05)  # `owner_of` also has the lock for a moment.
+        else:
+            sys.exit(taken)
+        self.file.truncate(0)
+        self.file.write(owner)
+        self.file.flush()
+
+    def check(self):
+        """End this program if its lock is gone, because a second program can then start."""
+        try:
+            is_there = os.path.samestat(os.stat(self.file.name), os.fstat(self.file.fileno()))
+        except FileNotFoundError:
+            is_there = False
+        if not is_there:
+            sys.exit(f"Something removed {self.file.name}, which this program needs. Start it again.")
+
+
+def owner_of(path):
+    """Give the text that the program with this lock wrote, or None if no program has the lock."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return reader.clean(file.read())
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def folder_here():
+    """Give the folder of this Herdr session. It has the two locks, the status and the pipes."""
+    session = urllib.parse.quote(os.environ.get("HC_SESSION") or "default", safe="")
+    path = os.path.join(os.path.expanduser(reader.RECORDS), "sidebar-" + session)
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    return path
+
+
+def saved_status(folder):
+    try:
+        with open(os.path.join(folder, "status.json"), encoding="utf-8") as file:
+            return json.load(file)
+    except (OSError, ValueError):
+        return {}
+
+
+class Status:
+    """What the program does now, and its last problem. The commands `status` and `tab` read it from a file."""
+
+    def __init__(self, folder):
+        self.folder, self.now, self.problem = folder, None, saved_status(folder).get("problem")
+        self.show("idle", "Starting", "The first read is not complete.")
+
+    def show(self, state, title, text, hint=""):
+        now = {"state": state, "title": title, "text": text, "hint": hint}
+        if now == self.now:
             return
-        # Herdr shows `done` only after `working`.
-        states = "" if state == self.state else report("working") + report(state) if state == "done" else report(state)
-        self.state, self.shown = state, lines
-        print(f"\x1b]0;{title}\x07{states}{lines}", end="", flush=True)
+        self.now, stamped = now, {**now, "since": time.time()}
+        if state != "idle":
+            self.problem = stamped
+        print(f"{title}: {text}", flush=True)
+        path = os.path.join(self.folder, "status.json")
+        try:
+            with open(path + ".new", "w", encoding="utf-8") as file:
+                json.dump({"now": stamped, "problem": self.problem}, file)
+            os.replace(path + ".new", path)
+        except OSError:
+            self.now = None  # The disk can be full. The next read tries again.
 
 
-def wait_for_old_rows(core, tab, folder):
+def current(folder):
+    """Give the status of the program and its last problem. The file stays after the end of the program, but the lock does not."""
+    saved, owner = saved_status(folder), owner_of(os.path.join(folder, "lock"))
+    now = saved.get("now") or {"state": "idle", "title": "Starting", "text": ""}
+    if owner is None:
+        text = f"To start it in the background: {command_of('setup')}"
+        if os.path.exists(service.unit_path()):
+            text = f"It starts again in a few seconds. If not, this says why: systemctl --user status {service.NAME}"
+        now = {"state": "error", "title": "The program does not run", "text": text}
+    elif re.fullmatch(r"t[0-9][0-9a-z]*", owner):  # The first version ran in a tab, and wrote the address of its terminal.
+        now = {"state": "error", "title": "An earlier version still runs", "text":
+               f"It is in terminal {owner}. End it with: hc kill {owner}. A few seconds later, this version starts by itself."}
+    return now, saved.get("problem")
+
+
+def wait_for_old_rows(core, status, lock):
     """Wait until herdr-core has no row of an earlier program, because a thread must not have two rows.
 
     They normally end in less than a second. If something removed the folder of that program, it ends after its next read.
     """
     start = time.monotonic()
     while True:
-        folder.check()
-        reason = "Herdr still has rows of an earlier program. If another tab shows T3 threads, close it."
+        lock.check()
         try:
             if not any(map(thread_of, core.terminals().values())):
                 return
         except (CoreError, OSError) as error:
-            reason = reader.clean(str(error))
+            problem = failure_of(error)
+        else:
+            problem = "idle", "Waiting for old rows", "Herdr still has rows of an earlier program."
         is_long = time.monotonic() - start > 2 * ENDING
         if is_long:
-            tab.show("idle", "Waiting for old rows", reason)
+            status.show(*problem)
         time.sleep(ENDING if is_long else 0.05)
 
 
-def run(core, sidebar, tab, options, folder):
+def failure_of(error):
+    """Give the reason why a read failed, as (state of the T3 agent, title, text)."""
+    if isinstance(error, (CoreError, ConnectionError)):
+        return "error", "No answer from Herdr", f"The threads show again after an answer. The reason: {reader.clean(str(error))}."
+    return "error", "Cannot read T3 Code", f"{type(error).__name__}: {reader.clean(str(error))}"
+
+
+def run(core, sidebar, status, options, folder, lock):
     good = full = time.monotonic()  # The times of the last good read, and of the last update without a missing row.
+    failure = None  # Why the last read failed.
+
+    def end_old_rows():
+        if failure and time.monotonic() - good >= OLD:
+            sidebar.clear()
+            status.show(*failure)
+
     while True:
-        folder.check()
+        lock.check()
+        end_old_rows()  # Do this before the next read, because a read can take some seconds.
         terminals = {}
         try:
             terminals = core.terminals()
@@ -460,65 +582,49 @@ def run(core, sidebar, tab, options, folder):
             if problem:
                 sidebar.clear()
             else:
-                now = datetime.now(timezone.utc)
+                now, tab = datetime.now(timezone.utc), owner_of(os.path.join(folder, "tab"))
+                sidebar.tab = tab if tab in terminals and described(terminals[tab])["listed"] else None
                 sidebar.update(document["threads"], terminals, lambda thread: preview(thread, document, options.url, now))
         except (CoreError, *threads.ERRORS) as error:
+            failure = failure_of(error)
             sidebar.end_uncertain(terminals)
-            if time.monotonic() - good > OLD:
-                sidebar.clear()
-                tab.show("error", "Cannot read T3 Code", f"{type(error).__name__}: {reader.clean(str(error))}")
+            end_old_rows()
         else:
-            good = time.monotonic()
+            good, failure = time.monotonic(), None
             if problem or not sidebar.missing:
                 full = good
             if good - full > OLD:
                 problem = "error", "A thread has no row", f"Herdr cannot show each active thread: {sidebar.missing}."
-            tab.show(*(problem or ("idle", "T3 threads", summary_of(document["threads"]))))
-        sidebar.wait(POLL)
+            status.show(*(problem or ("idle", "T3 threads", summary_of(document["threads"]), hint_of(document["threads"], sidebar.tab))))
+        left = good + OLD - time.monotonic()
+        sidebar.wait(min(POLL, left) if left > 0 else POLL)
 
 
-def web_address(text):
-    if not re.fullmatch(r"https?://[^/?#\s]+(/[^?#\s]*)?", text) or reader.clean(text) != text:
-        raise argparse.ArgumentTypeError('use the address of T3 Code, for example https://t3.example.com, without "?" or "#"')
-    return text
-
-
-class Folder:
-    """The folder for the pipes of this Herdr session, and its lock. A second program cannot get the lock.
-
-    The system removes the lock when this program ends, also after `kill -9`.
-    """
-
-    def __init__(self, session, address):
-        self.path = os.path.join(os.path.expanduser(reader.RECORDS), "sidebar-" + urllib.parse.quote(session, safe=""))
-        os.makedirs(self.path, mode=0o700, exist_ok=True)
-        self.lock = open(os.path.join(self.path, "lock"), "a+", encoding="utf-8")
-        try:
-            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            self.lock.seek(0)
-            sys.exit(f"The T3 threads already have a tab. It is terminal {reader.clean(self.lock.read())}. Close it first.")
-        self.lock.truncate(0)
-        self.lock.write(address)
-        self.lock.flush()
-        for name in os.listdir(self.path):
-            if name.startswith("pipes-"):
-                shutil.rmtree(os.path.join(self.path, name))  # A program that ended with `kill -9` left its pipes.
-        # Each program has its own folder. Thus it can never remove a pipe of another program.
-        self.pipes = tempfile.mkdtemp(prefix="pipes-", dir=self.path)
-
-    def check(self):
-        """End the program if its lock is gone, because a second program can then start."""
-        try:
-            is_there = os.path.samestat(os.stat(self.lock.name), os.fstat(self.lock.fileno()))
-        except FileNotFoundError:
-            is_there = False
-        if not is_there:
-            sys.exit(f"Something removed {self.path}, which this program needs. Start it again.")
+def serve(options, folder):
+    """Be the program that has the rows."""
+    lock = Lock(os.path.join(folder, "lock"), f"process {os.getpid()}",
+                f"The program already runs. To see what it does: {command_of('status')}")
+    for name in os.listdir(folder):
+        if name.startswith("pipes-"):
+            shutil.rmtree(os.path.join(folder, name))  # A program that ended with `kill -9` left its pipes.
+    # Each program has its own folder. Thus it can never remove a pipe of another program.
+    pipes = tempfile.mkdtemp(prefix="pipes-", dir=folder)
+    core, status = Core(service.socket_of_core()), Status(folder)
+    sidebar = Sidebar(core, pipes)
+    try:
+        wait_for_old_rows(core, status, lock)
+        run(core, sidebar, status, options, folder, lock)
+    except Exception as error:
+        status.show("error", "The program had an error and ended", f"{type(error).__name__}: {reader.clean(str(error))}")
+        raise
+    finally:
+        sidebar.clear()
+        sidebar.focus.close()
+        shutil.rmtree(pipes, ignore_errors=True)
 
 
 class Keys:
-    """The keys of the tab. Ctrl+S and Ctrl+Z must not stop this program, because its rows would then be out of date."""
+    """The keys of the tab. Ctrl+S and Ctrl+Z must not stop it, because its text would then be out of date."""
 
     def __enter__(self):
         for number in (signal.SIGTSTP, signal.SIGTTOU):  # SIGTTOU stops a background program that changes the keys.
@@ -537,44 +643,29 @@ class Keys:
             pass  # The tab is closed.
 
 
-def command_of(path, data, url, home):
-    """Give the command that starts this program again, from each folder and in each shell."""
-    options = [*(["--data", os.path.abspath(os.path.expanduser(data))] if data else []), *(["--url", url] if url else [])]
-    shown = lambda text: "~/" + shlex.quote(text[len(home) + 1:]) if text.startswith(home + "/") else shlex.quote(text)
-    return " ".join(["python3", shown(path), *map(shown, options)])
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Show the active T3 Code threads in Herdr's list of agents.")
-    parser.add_argument("--data", metavar="DIRECTORY", help="the T3 Code data directory, by default T3CODE_HOME or ~/.t3")
-    parser.add_argument("--url", metavar="ADDRESS", type=web_address,
-                        help="open threads at this address of T3 Code, and not in its desktop app")
-    options = parser.parse_args()
-    address, path = os.environ.get("HC_TERMINAL_ID"), os.environ.get("HC_TERMINAL_SOCKET")
-    if not address or not path:
+def show_tab(folder):
+    """Be the agent "T3 threads" in Herdr. The program finds this tab by its lock, and puts rows below it."""
+    address, state, shown = os.environ.get("HC_TERMINAL_ID"), None, None
+    if not address:
         sys.exit("Run this command in a tab of Herdr, on the machine that has T3 Code.")
-    core = Core(path)
-    try:
-        own = core.terminals().get(address)
-    except (CoreError, OSError) as error:
-        sys.exit(str(error))
-    if not own or not own["labels"].get("herdr.tab"):
-        sys.exit("This terminal is not in a tab of Herdr. Open a new tab, and run the command there.")
-    folder = Folder(os.environ.get("HC_SESSION") or "default", address)
-    for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(ending, lambda *_: sys.exit(0))
-    sidebar = Sidebar(core, address, folder.pipes)
-    command = command_of(os.path.abspath(__file__), options.data or os.environ.get("T3CODE_HOME"), options.url,
-                         os.path.expanduser("~"))
-    tab = Tab(" ".join(map(reader.clean, command.split(" "))))  # A name of a directory can have two spaces together.
+    path = os.path.join(folder, "tab")
+    lock = Lock(path, address, f"The T3 threads already have a tab. It is terminal {owner_of(path)}.")
     try:
         with Keys():
-            wait_for_old_rows(core, tab, folder)
-            run(core, sidebar, tab, options, folder)
+            while True:
+                lock.check()
+                now, _ = current(folder)
+                about = ["", "The threads that have no agent in Herdr show below this tab.",
+                         "You can close it. The program and all other rows continue."] if "since" in now else []
+                lines = page(f"\x1b[1m{now['title']}\x1b[22m", now["text"], *about)
+                if (now["state"], lines) != (state, shown):
+                    # Herdr shows `done` only after `working`.
+                    first = report("working") if now["state"] == "done" else ""
+                    states = "" if now["state"] == state else first + report(now["state"])
+                    state, shown = now["state"], lines
+                    print(f"\x1b]0;{now['title']}\x07{states}{lines}", end="", flush=True)
+                time.sleep(LOOK)
     finally:
-        sidebar.clear()
-        sidebar.focus.close()
-        shutil.rmtree(folder.pipes, ignore_errors=True)
         try:
             # The tab can still have a shell. It must not look like a list that runs.
             print(f"\x1b]0;\x07{report('idle')}{page()}\x1b[?25h", end="", flush=True)
@@ -582,5 +673,64 @@ def main():
             pass  # The tab is closed.
 
 
+def print_status(folder):
+    """Print the status. Give 0 if the program runs, and 1 if not."""
+    now, problem = current(folder)
+    at = lambda each: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(each["since"]))
+    print(f"{now['title']}\n{now['text']}")
+    if now.get("hint"):
+        print(now["hint"])
+    if "since" in now:
+        print(f"Since {at(now)}.")
+    if problem and problem != now:
+        print(f"\nThe last problem, {at(problem)}: {problem['title']}. {problem['text']}")
+    return 0 if "since" in now else 1
+
+
+def setup(options, folder):
+    data = options.data or os.environ.get("T3CODE_HOME")
+    given = [*(["--data", os.path.abspath(os.path.expanduser(data))] if data else []), *(["--url", options.url] if options.url else [])]
+    service.setup([sys.executable, os.path.abspath(__file__), "run", *given])
+    end = time.monotonic() + WAIT
+    while current(folder)[0]["title"] in ("Starting", "The program does not run") and time.monotonic() < end:
+        time.sleep(0.1)
+    print(f"The program starts now and after each login. To stop and remove it: {command_of('remove')}\n")
+    return print_status(folder)
+
+
+def web_address(text):
+    if not re.fullmatch(r"https?://[^/?#\s]+(/[^?#\s]*)?", text) or reader.clean(text) != text:
+        raise argparse.ArgumentTypeError('use the address of T3 Code, for example https://t3.example.com, without "?" or "#"')
+    return text
+
+
+def command_of(word):
+    """Give a command of this program that a person can run in each folder and in each shell."""
+    path, home = os.path.abspath(__file__), os.path.expanduser("~")
+    shown = "~/" + shlex.quote(path[len(home) + 1:]) if path.startswith(home + "/") else shlex.quote(path)
+    return f"python3 {shown} {word}"
+
+
+def main():
+    parser = argparse.ArgumentParser(usage=__doc__.split("usage: ")[1].split("\n\nUse it")[0])
+    parser.add_argument("command", nargs="?", choices=["setup", "status", "tab", "remove", "run"])
+    parser.add_argument("--data", metavar="DIRECTORY", help="the T3 Code data directory, by default T3CODE_HOME or ~/.t3")
+    parser.add_argument("--url", metavar="ADDRESS", type=web_address,
+                        help="open threads at this address of T3 Code, and not in its desktop app")
+    options = parser.parse_args()
+    if not options.command:
+        sys.exit(f"The program runs in the background now, and not in a tab. Set it up one time, with the same options: {command_of('setup')}")
+    if options.command not in ("setup", "run") and (options.data or options.url):
+        parser.error("only setup and run have options")
+    for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(ending, lambda *_: sys.exit(0))
+    if options.command == "remove":
+        return service.remove()
+    folder = folder_here()
+    if options.command in ("setup", "run"):
+        return (setup if options.command == "setup" else serve)(options, folder)
+    return (print_status if options.command == "status" else show_tab)(folder)
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

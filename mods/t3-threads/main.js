@@ -84,9 +84,9 @@ export default class T3Threads extends View {
     const { settings: given, error } = await file("settings.json").then(settingsOf, () => ({ error: "Herdr cannot read the file." }));
     this.settingsError = error;
     if (error) return;
-    // A list from the T3 Code of the old settings is not an old list. It is a wrong list.
+    // A list or an error of the old settings is not old. It is wrong.
     const isChanged = JSON.stringify(given) !== JSON.stringify(this.settings);
-    if (isChanged) this.document = null;
+    if (isChanged) this.document = this.problem = null;
     this.settings = given;
     if (isChanged) this.update(cx);
     const live = terminalsOf(terminals(), agents(), given.machine);

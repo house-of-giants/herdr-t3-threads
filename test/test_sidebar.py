@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -21,7 +22,7 @@ from record import write  # noqa: E402
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=timezone.utc)
 # The real program, with short times.
-PROGRAM = f"import sys; sys.path.insert(0, {MOD!r}); import sidebar; sidebar.POLL, sidebar.OLD = 0.05, 0.4; sidebar.main()"
+PROGRAM = f"import sys; sys.path.insert(0, {MOD!r}); import sidebar; sidebar.POLL, sidebar.LOOK, sidebar.OLD = 0.05, 0.05, 0.4; sys.exit(sidebar.main())"
 
 
 def thread(title="Title", project="shop", **more):
@@ -90,6 +91,7 @@ class SidebarTest(ReaderTest):
         super().setUp()
         self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid(), "origin": "http://127.0.0.1:3773"}))
         self.t3.project("shop", "Storefront")
+        self.folder = os.path.join(self.home, ".local/state/herdr-t3-threads/sidebar-test")
         self.core = Core(self.home)
         self.addCleanup(self.core.close)
 
@@ -98,9 +100,36 @@ class SidebarTest(ReaderTest):
         created = next(each["created_ms"] for each in self.terminals() if each["address"] == terminal)
         write(folder, thread_id, {"terminal": terminal, "created": created})
 
-    def start(self, *options, labels=None):
-        self.tab = self.core.run([sys.executable, "-c", PROGRAM, *options], labels=labels or {"herdr.tab": "x"}).facts["address"]
+    def command(self, *words, code=PROGRAM, **more):
+        """Start a command outside Herdr, as a service or an SSH session does."""
+        env = {**self.core.env, "HOME": self.home, **more}
+        return subprocess.Popen([sys.executable, "-c", code, *words], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def said(self, *words, **more):
+        """Give the exit code and the output of a command."""
+        with self.command(*words, **more) as process:
+            said = process.communicate(timeout=10)[0]
+        return process.returncode, said
+
+    def end_later(self, process):
+        """End a program after the test."""
+        for step in (process.stdout.close, process.wait, process.kill):  # The last one runs first.
+            self.addCleanup(step)
+        return process
+
+    def start_program(self, *options, code=PROGRAM):
+        """Start only the program, without a tab."""
+        self.program = self.end_later(self.command("run", *options, code=code))
+
+    def open_tab(self):
+        self.tab = self.core.run([sys.executable, "-c", PROGRAM, "tab"], labels={"herdr.tab": "x"}).facts["address"]
         return self.tab
+
+    def start(self, *options, code=PROGRAM):
+        """Start the program, and open the tab for the threads without an agent."""
+        self.start_program(*options, code=code)
+        return self.open_tab()
 
     def terminals(self):
         return self.core.listed()
@@ -187,7 +216,7 @@ class Rows(SidebarTest):
         self.assertEqual(self.row("a").page().splitlines()[0], title.strip())
 
     def test_a_long_text_arrives_completely_through_a_small_pipe(self):
-        own = sidebar.Sidebar(None, "t1", self.home)
+        own = sidebar.Sidebar(None, self.home)
         self.addCleanup(own.focus.close)
         row = own.rows["a"] = sidebar.Row(sidebar.Pipe(self.home, 1))
         self.addCleanup(row.pipe.close)
@@ -205,7 +234,7 @@ class Rows(SidebarTest):
         self.assertRaises(BlockingIOError, os.read, row.pipe.end, 1)
 
     def test_a_text_that_waits_for_room_makes_no_busy_loop(self):
-        own = sidebar.Sidebar(None, "t1", self.home)
+        own = sidebar.Sidebar(None, self.home)
         self.addCleanup(own.focus.close)
         row = own.rows["a"] = sidebar.Row(sidebar.Pipe(self.home, 1))
         self.addCleanup(row.pipe.close)
@@ -215,7 +244,7 @@ class Rows(SidebarTest):
         self.assertLess(time.process_time() - used, 0.1)
 
     def test_keys_that_the_person_holds_in_a_preview_do_not_stop_the_updates(self):
-        own = sidebar.Sidebar(None, "t1", self.home)
+        own = sidebar.Sidebar(None, self.home)
         self.addCleanup(own.focus.close)
         with open("/dev/zero", "rb") as keys:  # There is always one more key to read.
             os.dup2(keys.fileno(), own.focus.end)
@@ -237,7 +266,7 @@ class Rows(SidebarTest):
         self.until(2, lambda: self.row("a").output.count(b"t3code://threads/env-1/a"))
 
     def test_a_focus_report_counts_one_time_also_if_it_comes_in_two_reads(self):
-        own = sidebar.Sidebar(None, "t1", self.home)
+        own = sidebar.Sidebar(None, self.home)
         self.addCleanup(own.focus.close)
         row = own.rows["a"] = sidebar.Row(sidebar.Pipe(self.home, 1))
         self.addCleanup(row.pipe.close)
@@ -251,16 +280,17 @@ class Rows(SidebarTest):
                 own.wait(0.05)
                 self.assertEqual(os.read(row.pipe.end, 4096), b"text")
 
-    def test_ctrl_z_does_not_stop_the_updates(self):
+    def test_ctrl_z_does_not_stop_the_text_of_the_tab(self):
         self.t3.thread("a", "running")
+        self.start_program()
         # A shell with job control, as in a tab of Herdr. Without it, the system ignores Ctrl+Z for each program.
-        command = shlex.join([sys.executable, "-c", PROGRAM])
-        tab = self.core.run(["sh", "-mc", f"{command}; true"], labels={"herdr.tab": "x"})
+        shell = self.core.run(["sh", "-mc", f"{shlex.join([sys.executable, '-c', PROGRAM, 'tab'])}; true"], labels={"herdr.tab": "x"})
+        self.tab = shell.facts["address"]
         self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
-        tab.type(b"\x1a")
+        shell.type(b"\x1a")
         time.sleep(0.2)
-        self.set_run("a", "failed")
-        self.until("error", lambda: self.rows()["a"][2])
+        os.unlink(os.path.join(self.t3.state, "server-runtime.json"))
+        self.until(("T3 Code is not running", "done"), self.title)
 
     def test_a_row_that_herdr_refuses_is_a_message_and_comes_later(self):
         self.t3.thread("a", "running")
@@ -287,6 +317,32 @@ class Rows(SidebarTest):
         self.start()
         self.until(["a"], lambda: list(self.rows()))
         self.assertIs(self.row("a").facts["no_notify"], True)
+
+
+    def test_a_row_uses_the_small_cat_where_it_exists(self):
+        small = os.path.join(self.home, "gnucat")
+        self.t3.thread("a", "running")
+        self.open_tab()
+        for exists, program in ((False, "cat"), (True, small)):
+            with self.subTest(exists):
+                if exists:
+                    with open(small, "w", encoding="utf-8") as file:
+                        file.write('#!/bin/sh\nexec cat "$@"\n')
+                    os.chmod(small, 0o755)
+                self.program = self.end_later(self.command("run", PATH=f"{self.home}:{self.tools('sh', 'cat', 'ps')}"))
+                self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
+                self.assertEqual(self.row("a").facts["argv"][-1], program)
+                self.program.kill()
+                self.until({}, self.rows)
+
+    def tools(self, *names):
+        """Make a folder that has only these programs."""
+        folder = os.path.join(self.home, "tools")
+        os.makedirs(folder, exist_ok=True)
+        for name in names:
+            if not os.path.exists(os.path.join(folder, name)):
+                os.symlink(shutil.which(name), os.path.join(folder, name))
+        return folder
 
 
 class Moves(SidebarTest):
@@ -367,6 +423,7 @@ class Moves(SidebarTest):
                 self.core.row_argv, self.core.is_late = None, False
                 self.until({"a": ("a", tab, "working")}, self.rows)
                 self.until(("T3 threads", "idle"), self.title)
+                self.program.kill()
                 self.core.kill(tab)
                 self.until([], self.terminals)
 
@@ -398,7 +455,8 @@ class Moves(SidebarTest):
 
     def test_an_agent_can_close_while_the_program_waits_for_the_end_of_a_row(self):
         tab, agent, title = self.core.agent("t3"), self.core.agent(), lambda each: each["title"]
-        own = sidebar.Sidebar(sidebar.Core(self.core.path), tab, self.home)
+        own = sidebar.Sidebar(sidebar.Core(self.core.path), self.home)
+        own.tab = tab
         self.addCleanup(own.focus.close)
         self.addCleanup(own.clear)
         below, other = thread("Fix it", id="a", agent=agent), thread("Look at it", id="b")
@@ -426,15 +484,16 @@ class Ends(SidebarTest):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
             with self.subTest(number):
                 first, second = [self.row(each).program for each in ("a", "b")]
-                os.kill(self.core.live[self.tab].program.pid, number)
+                self.program.send_signal(number)
                 self.until({}, self.rows)
-                self.assertEqual(first.wait(5), 0, "the row of an agent that runs ends by itself")
-                second.wait(5)
-                self.assertIn(self.agent, self.core.live)
-                self.start()  # The lock is free, and the names too.
+                self.assertEqual((first.wait(5), second.wait(5)), (0, 0), "each row ends by itself")
+                self.until(("The program does not run", "error"), self.title)
+                self.assertEqual(sorted(self.core.live), sorted([self.agent, self.tab]))
+                self.start_program()  # The lock is free, and the names too.
                 self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working")}, self.rows)
-                names = os.listdir(os.path.join(self.home, ".local/state/herdr-t3-threads/sidebar-test"))
-                self.assertEqual(sorted(name.partition("-")[0] for name in names), ["lock", "pipes"], "old pipes stay")
+                # Old pipes do not stay. A part of a new status can be there for a moment.
+                names = lambda: sorted(name.partition("-")[0] for name in os.listdir(self.folder))
+                self.until(["lock", "pipes", "status.json", "tab"], names)
 
     def test_a_row_ends_if_the_program_ended_before_the_row_opened_its_pipe(self):
         folder = os.path.join(self.home, "pipes")
@@ -442,15 +501,27 @@ class Ends(SidebarTest):
         pipes = [sidebar.Pipe(folder, 0), sidebar.Pipe(folder, 1)]
         for pipe in pipes:
             os.close(pipe.end)
-        late = self.core.run(["sh", "-c", sidebar.ROW, "T3 thread", pipes[1].path, pipes[0].path])
+        late = self.core.run(["sh", "-c", sidebar.ROW, "T3 thread", pipes[1].path, pipes[0].path, "cat"])
         self.assertEqual(late.program.wait(5), 0)
 
     def test_a_second_program_does_not_start(self):
-        second = self.core.run([sys.executable, "-c", PROGRAM], labels={"herdr.tab": "y"})
-        self.assertEqual(second.program.wait(5), 1)
-        self.until(True, lambda: f"terminal {self.tab}." in second.output.decode())
+        code, said = self.said("run")
+        self.assertEqual((code, "The program already runs" in said), (1, True))
         self.reads()
         self.assertEqual(sorted(self.rows()), ["a", "b"])
+
+    def test_the_old_command_without_a_word_starts_nothing_and_names_the_new_one(self):
+        old = self.core.run([sys.executable, "-c", PROGRAM, "--url", "https://t3.example.com"], labels={"herdr.tab": "y"})
+        self.assertEqual(old.program.wait(5), 1)
+        self.until(True, lambda: b"sidebar.py setup" in old.output)
+        self.reads()
+        self.assertEqual({each: row[1] for each, row in self.rows().items()}, {"a": self.agent, "b": self.tab})
+
+    def test_a_second_tab_ends_and_names_the_first(self):
+        second = self.core.run([sys.executable, "-c", PROGRAM, "tab"], labels={"herdr.tab": "y"})
+        self.assertEqual(second.program.wait(5), 1)
+        self.until(True, lambda: f"terminal {self.tab}." in second.output.decode())
+        self.assertEqual(self.rows()["b"][1], self.tab)
 
     def test_without_t3_code_there_are_no_rows_and_the_tab_says_why(self):
         os.unlink(os.path.join(self.t3.state, "server-runtime.json"))
@@ -475,15 +546,16 @@ class Ends(SidebarTest):
 
 
     def test_a_removed_folder_ends_the_program_because_a_second_one_can_start(self):
-        old = self.core.live[self.tab]
-        shutil.rmtree(os.path.join(self.home, ".local/state/herdr-t3-threads"))
-        self.assertEqual(old.program.wait(5), 1)
+        tab = self.core.live[self.tab]
+        shutil.rmtree(os.path.dirname(self.folder))
+        self.assertEqual((self.program.wait(5), tab.program.wait(5)), (1, 1))
         self.until({}, self.rows)
-        self.assertIn(b"Start it again", old.output)
-        self.assertNotIn(b"Traceback", old.output)
+        for said in (self.program.stdout.read(), tab.output.decode()):
+            self.assertIn("Start it again", said)
+            self.assertNotIn("Traceback", said)
 
     def test_a_second_program_after_a_removed_folder_waits_and_keeps_its_own_pipes(self):
-        old, folder = self.core.live[self.tab].program, os.path.join(self.home, ".local/state/herdr-t3-threads")
+        old, folder = self.program, os.path.dirname(self.folder)
         os.kill(old.pid, signal.SIGSTOP)  # The old program notices the loss only after the start of the new one.
         shutil.rmtree(folder)
         self.start()
@@ -501,28 +573,27 @@ class Ends(SidebarTest):
 
     def test_a_new_program_waits_for_old_rows_and_never_gives_two_rows(self):
         self.core.slow = 1.5  # The program is patient for much longer than its normal time here.
-        old, tab = self.core.live[self.tab], self.tab
-        os.kill(old.program.pid, signal.SIGKILL)
-        old.program.wait(5)
+        old = {self.row(each).facts["address"] for each in ("a", "b")}
+        self.program.kill()
+        self.program.wait(5)
         lists = []
 
-        def first_fails(method):
+        def second_fails(method):
             lists.append(method)
-            return len(lists) in (3, 4)  # The first list is the check of the tab.
+            return len(lists) in (2, 3)
 
-        self.core.broken = first_fails
-        fast = PROGRAM.replace("sidebar.main()", "sidebar.ENDING = 0.1; sidebar.main()")
-        self.tab = self.core.run([sys.executable, "-c", fast], labels={"herdr.tab": "x"}).facts["address"]
+        self.core.broken = second_fails
+        self.start_program(code=PROGRAM.replace("sys.exit(", "sidebar.ENDING = 0.1; sys.exit("))
         self.until(("Waiting for old rows", "idle"), self.title)
         self.assertEqual(sorted(self.rows()), ["a", "b"], "the old rows")
         self.t3.thread("c", "running")  # It has no old row, but it waits also.
         end = time.monotonic() + 2.5
         while time.monotonic() < end:
             rows = self.rows()  # This fails if a thread has two rows.
-            self.assertFalse("c" in rows and tab in [row[1] for row in rows.values()], "a new row came before the end of the old rows")
-        self.assertNotIn(tab, self.core.live)
+            self.assertFalse("c" in rows and old & set(self.core.live), "a new row came before the end of the old rows")
+        self.assertFalse(old & set(self.core.live))
         self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working"), "c": ("c", self.tab, "working")}, self.rows)
-        self.assertEqual(self.title(), ("T3 threads", "idle"))
+        self.until(("T3 threads", "idle"), self.title)
 
     def test_a_row_that_started_without_an_answer_does_not_get_a_second_one(self):
         self.core.is_late = True  # herdr-core started the row, but its answer is not complete.
@@ -536,10 +607,9 @@ class Ends(SidebarTest):
 
     def test_a_start_directly_after_kill_9_never_gives_two_rows(self):
         self.core.slow = 0.6
-        old = self.core.live[self.tab].program
-        os.kill(old.pid, signal.SIGKILL)
-        old.wait(5)
-        self.start()
+        self.program.kill()
+        self.program.wait(5)
+        self.start_program()
         end = time.monotonic() + 1.5
         while time.monotonic() < end:
             self.rows()
@@ -547,13 +617,12 @@ class Ends(SidebarTest):
 
     def test_after_the_end_the_tab_does_not_look_like_a_list_that_runs(self):
         self.core.kill(self.tab, signal.SIGINT)
-        self.until({}, self.rows)
-        command = shlex.join([sys.executable, "-c", PROGRAM])
+        self.until(["a"], lambda: list(self.rows()))
+        command = shlex.join([sys.executable, "-c", PROGRAM, "tab"])
         self.tab = self.core.run(["sh", "-c", f"trap : INT; {command}; sleep 60"], labels={"herdr.tab": "z"}).facts["address"]
-        self.t3.write("server-runtime.json", "{}")  # The tab shows an error.
-        self.until("error", lambda: self.title()[1])
-        self.core.live[self.tab].type(b"\x03")
-        self.until((("", "idle"), ""), lambda: (self.title(), self.core.live[self.tab].page()))
+        self.until(["a", "b"], lambda: sorted(self.rows()))
+        self.core.live[self.tab].type(b"\x03")  # The terminal stays, and has a shell.
+        self.until((["a"], ("", "idle"), ""), lambda: (list(self.rows()), self.title(), self.core.live[self.tab].page()))
 
     def test_a_pid_that_another_program_has_now_is_a_stop_of_t3(self):
         self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid(), "startedAt": "2026-06-01T10:00:00.000Z"}))
@@ -609,13 +678,13 @@ class Ends(SidebarTest):
 
     def test_ctrl_s_works_again_in_the_tab_after_the_end(self):
         self.core.kill(self.tab, signal.SIGINT)
-        self.until({}, self.rows)
-        command = shlex.join([sys.executable, "-c", PROGRAM])
+        self.until(["a"], lambda: list(self.rows()))
+        command = shlex.join([sys.executable, "-c", PROGRAM, "tab"])
         shell = self.core.run(["sh", "-c", f"trap : INT; {command}; sleep 60"], labels={"herdr.tab": "z"})
         stops_output = lambda: bool(shell.modes()[0] & termios.IXON)
         self.until((["a", "b"], False), lambda: (sorted(self.rows()), stops_output()))
         shell.type(b"\x03")
-        self.until(({}, True), lambda: (self.rows(), stops_output()))
+        self.until((["a"], True), lambda: (list(self.rows()), stops_output()))
 
 
 class Ownership(SidebarTest):
@@ -628,8 +697,8 @@ class Ownership(SidebarTest):
         before = {each: self.core.live[each].shown() for each in (agent, other)}
         self.start()
         self.until(["fix-it", "fix-it-2"], lambda: sorted(each["name"] for each in self.terminals() if each["name"]))
-        os.kill(self.core.live[self.tab].program.pid, signal.SIGTERM)
-        self.until([agent, other], lambda: sorted(self.core.live))
+        self.program.terminate()
+        self.until([agent, other, self.tab], lambda: sorted(self.core.live))
         self.assertEqual({each: self.core.live[each].shown() for each in (agent, other)}, before)
         self.assertEqual({method for method, _ in self.core.calls}, {"terminal.list", "terminal.run"})
 
@@ -651,37 +720,251 @@ class Ownership(SidebarTest):
         self.assertEqual(shell.output, b"")
 
 
+class Background(SidebarTest):
+    """The program has no tab. A tab is only for the threads without an agent."""
+
+    def setUp(self):
+        super().setUp()
+        self.agent = self.core.agent()
+        self.t3.thread("a", "running")
+        self.record("a", self.agent)
+        self.t3.thread("b", "running")
+
+    def test_a_thread_shows_below_its_agent_without_a_tab_of_this_program(self):
+        self.start_program()
+        self.until({"a": ("a", self.agent, "working")}, self.rows)
+        time.sleep(0.6)  # After 0.4 seconds, a missing row is an error. A thread without an agent is not one.
+        self.assertEqual(len(self.terminals()), 2, "only the agent and the row")
+        code, said = self.said("status")
+        self.assertEqual(code, 0)
+        self.assertRegex(said, r"^T3 threads\n2 active threads.\n1 of them has no agent in Herdr. To see it, .* python3 .*/sidebar.py tab\nSince ")
+
+    def test_the_tab_adds_the_other_threads_and_takes_only_these_away(self):
+        self.start_program()
+        self.until(["a"], lambda: list(self.rows()))
+        row = self.row("a").facts["address"]
+        for number in (signal.SIGHUP, signal.SIGINT, signal.SIGKILL):
+            with self.subTest(number):
+                tab = self.open_tab()
+                self.until({"a": ("a", self.agent, "working"), "b": ("b", tab, "working")}, self.rows)
+                self.until(("T3 threads", "idle"), self.title)
+                page = self.core.live[tab].page()
+                self.assertEqual(page.splitlines()[:2], ["T3 threads", "2 active threads."])
+                self.reads()
+                self.core.kill(tab, number)
+                self.until(["a"], lambda: list(self.rows()))
+                self.reads()
+                self.assertEqual((self.row("a").facts["address"], self.program.poll()), (row, None), "the other row stays the same")
+        self.assertNotIn("b", self.rows())
+
+    def test_a_row_that_the_person_closed_stays_away_in_a_new_tab(self):
+        self.t3.thread("c", "running")
+        self.start()
+        self.started("a", "b", "c")
+        self.core.kill(self.row("b").facts["address"], signal.SIGINT)
+        self.until(["a", "c"], lambda: sorted(self.rows()))
+        self.reads()
+        self.core.kill(self.tab)
+        self.until(["a"], lambda: list(self.rows()))
+        self.reads()
+        self.open_tab()
+        self.until(["a", "c"], lambda: sorted(self.rows()))
+        self.reads()
+        self.assertEqual(sorted(self.rows()), ["a", "c"])
+
+    def test_the_program_starts_before_herdr_and_finds_it_again_after_a_restart(self):
+        away = self.core.path + ".away"
+        os.rename(self.core.path, away)
+        self.start_program()
+        self.until(True, lambda: "No answer from Herdr" in self.said("status")[1])
+        self.assertEqual(self.rows(), {})
+        os.rename(away, self.core.path)
+        self.until(["a"], lambda: list(self.rows()))
+        for _ in range(2):
+            self.core.restart()  # The rows stay, because the holder of herdr-core has them.
+            self.set_run("a", "failed")
+            self.until("error", lambda: self.rows()["a"][2])
+            self.set_run("a", "running")
+            self.until("working", lambda: self.rows()["a"][2])
+        self.assertIsNone(self.program.poll())
+
+    def test_the_program_waits_while_an_earlier_version_has_its_tab(self):
+        """The first version ran in a tab. It has the same lock, and wrote the address of its terminal in it."""
+        os.makedirs(self.folder)
+        with open(os.path.join(self.folder, "lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock.write("t9")
+            lock.flush()
+            self.assertEqual(self.said("run")[0], 1)
+            code, said = self.said("status")
+            self.assertEqual((code, "An earlier version still runs" in said, "hc kill t9" in said), (1, True, True))
+            self.assertEqual(self.core.calls, [], "the program does not start a row")
+        self.start_program()
+        self.until(["a"], lambda: list(self.rows()))
+
+    def test_an_error_that_ends_the_program_is_in_the_status(self):
+        self.start_program(code=PROGRAM.replace("sys.exit(", "sidebar.preview = None; sys.exit("))
+        self.assertEqual(self.program.wait(5), 1)
+        self.assertRegex(self.said("status")[1], r"The last problem, .*: The program had an error and ended\. TypeError: ")
+
+    def test_the_status_keeps_the_last_problem_also_after_a_new_start(self):
+        state = os.path.join(self.t3.state, "server-runtime.json")
+        self.start_program()
+        self.until(["a"], lambda: list(self.rows()))
+        self.assertNotIn("last problem", self.said("status")[1])
+        os.rename(state, state + ".away")
+        self.until(True, lambda: self.said("status")[1].startswith("T3 Code is not running\n"))
+        os.rename(state + ".away", state)
+        self.until(True, lambda: self.said("status")[1].startswith("T3 threads\n"))
+        self.program.kill()
+        self.program.wait(5)
+        code, said = self.said("status")
+        self.assertEqual((code, said.splitlines()[0]), (1, "The program does not run"))
+        self.start_program()
+        self.until(True, lambda: self.said("status")[1].startswith("T3 threads\n"))
+        self.assertRegex(self.said("status")[1], r"\n\nThe last problem, [-0-9]+ [:0-9]+: T3 Code is not running\. ")
+
+    def test_old_rows_go_away_at_the_limit_and_not_at_the_next_read(self):
+        """With these times, the reads are at 0.8 and 1.6 seconds, and the limit is at 1.2 seconds."""
+        slow = PROGRAM.replace("sidebar.OLD = 0.05, 0.05, 0.4", "sidebar.OLD, sidebar.ANSWER = 0.8, 0.05, 1.2, 0.3")
+        def no_t3(): self.t3.write("server-runtime.json", "{")
+        def no_answer(): self.core.silent = True
+        for name, change in (("T3 Code", no_t3), ("herdr-core", no_answer)):
+            with self.subTest(name):
+                self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
+                self.start_program(code=slow)
+                self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
+                last = lambda: self.core.answered
+                begin = last()
+                self.until(True, lambda: last() > begin + 0.5)  # The second good read.
+                time.sleep(0.1)
+                good = last()
+                change()
+                self.until({}, self.rows)
+                self.assertGreater(time.monotonic() - good, 1.0)
+                self.assertLess(time.monotonic() - good, 1.4)
+                self.core.silent = False
+                self.program.kill()
+                self.program.wait(5)
+
+
+class Service(SidebarTest):
+    def setUp(self):
+        super().setUp()
+        self.agent = self.core.agent()
+        self.t3.thread("a", "running")
+        self.record("a", self.agent)
+        self.unit = os.path.join(self.home, "config/systemd/user/herdr-t3-threads.service")
+        self.calls, self.units = os.path.join(self.home, "calls"), os.path.join(self.home, "bin")
+        os.mkdir(self.units)
+        # In place of systemd. The tests never touch the services of the person.
+        with open(os.path.join(self.units, "systemctl"), "w", encoding="utf-8") as file:
+            file.write(f"""#!/bin/sh
+echo "$*" >> {shlex.quote(self.calls)}
+[ ! -e {shlex.quote(self.calls)}.fail ] || {{ echo "no bus" >&2; exit 1; }}
+""")
+        os.chmod(file.name, 0o755)
+
+    def tool(self, *words, **more):
+        env = {"PATH": f"{self.units}:{os.environ['PATH']}", "XDG_CONFIG_HOME": os.path.join(self.home, "config"), **more}
+        return self.said(*words, code=PROGRAM.replace("sys.exit(", "sidebar.WAIT = 0.1; sys.exit("), **env)
+
+    def service(self):
+        """Start the program as systemd does: only from the unit file, and without the environment of the person.
+
+        systemd replaces `%h` and `$HOME` with other texts. Here they are gone. Give the command and the environment.
+        """
+        with open(self.unit, encoding="utf-8") as file:
+            lines = [line.rstrip("\n").partition("=") for line in file]
+        plain = lambda text, mark: re.sub(f"{re.escape(mark)}(.?)", lambda found: mark if found[1] == mark else "", text)
+        words = lambda text: [plain(word, "%") for word in shlex.split(text)]
+        command = [plain(word, "$") for word in words(next(value for name, _, value in lines if name == "ExecStart"))]
+        env = dict(words(value)[0].split("=", 1) for name, _, value in lines if name == "Environment")
+        self.program = self.end_later(subprocess.Popen(
+            command, env={"PATH": os.environ["PATH"], "HOME": self.home, **env}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True))
+        return command, env
+
+    def test_setup_makes_a_service_that_needs_nothing_from_the_person(self):
+        data = os.path.join(self.home, "my  $t3 100% \"x\"")
+        os.symlink(os.path.dirname(self.t3.state), data)
+        for given, more in ((["--data", data], {}), ([], {"T3CODE_HOME": data})):
+            with self.subTest(given):
+                url = "https://t3.example.com/a%20b$c"
+                code, said = self.tool("setup", *given, "--url", url, HERMES_HOME="/a  $b 100% c", **more)
+                self.assertIn(f"Wrote {self.unit}\n", said)
+                with open(self.calls, encoding="utf-8") as file:
+                    self.assertEqual(file.read().splitlines(), [
+                        "--user daemon-reload", "--user enable herdr-t3-threads.service", "--user restart herdr-t3-threads.service"])
+                os.unlink(self.calls)
+                self.assertEqual(code, 1, "the false systemd started nothing, and the command says so")
+                self.assertIn("The program does not run", said)
+                command, env = self.service()
+                self.assertEqual(command, [sys.executable, os.path.join(MOD, "sidebar.py"), "run", "--data", data, "--url", url])
+                self.assertEqual(env, {"HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.core.path, "HERMES_HOME": "/a  $b 100% c"})
+                self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
+                self.assertIn(b"\x1b]8;;https://t3.example.com/a%20b$c/env-1/a\x1b\\", self.row("a").output)
+                self.program.kill()
+                self.until({}, self.rows)
+
+    def test_a_second_setup_replaces_the_first(self):
+        self.tool("setup", "--url", "https://old.example.com")
+        self.tool("setup", "--url", "https://new.example.com")
+        with open(self.unit, encoding="utf-8") as file:
+            text = file.read()
+        self.assertEqual((text.count("ExecStart="), "old.example" in text, "new.example" in text), (1, False, True))
+        self.assertEqual(os.listdir(os.path.dirname(self.unit)), ["herdr-t3-threads.service"])
+
+    def test_the_service_starts_again_after_each_end_and_after_a_login(self):
+        self.tool("setup")
+        with open(self.unit, encoding="utf-8") as file:
+            lines = file.read().splitlines()
+        self.assertLess(lines.index("[Service]"), lines.index("Restart=always"))
+        self.assertLess(lines.index("[Install]"), lines.index("WantedBy=default.target"))
+
+    def test_remove_stops_the_service_and_removes_its_file(self):
+        self.tool("setup")
+        os.unlink(self.calls)
+        self.assertEqual(self.tool("remove")[0], 0)
+        with open(self.calls, encoding="utf-8") as file:
+            self.assertEqual(file.read().splitlines(), ["--user disable --now herdr-t3-threads.service", "--user daemon-reload"])
+        self.assertFalse(os.path.exists(self.unit))
+        self.assertEqual(self.tool("remove")[0], 1)
+
+    def test_an_error_of_systemd_is_a_message(self):
+        with open(self.calls + ".fail", "w", encoding="utf-8"):
+            pass
+        code, said = self.tool("setup")
+        self.assertEqual((code, "daemon-reload` failed: no bus" in said, "Traceback" in said), (1, True, False))
+
+    def test_a_computer_without_systemd_gets_no_file(self):
+        code, said = self.tool("setup", PATH=os.path.join(self.home, "empty"))
+        self.assertEqual((code, "Use `run` in place of `setup`" in said, os.path.exists(self.unit)), (1, True, False))
+
+
 class Start(SidebarTest):
-    def test_the_tab_has_a_command_that_a_shell_can_run_again(self):
-        path = os.path.join(self.home, "my files", "sidebar.py")
-        command = sidebar.command_of(path, None, "https://t3.example.com/a&b", self.home)
-        self.assertEqual(command, "python3 ~/'my files/sidebar.py' --url 'https://t3.example.com/a&b'")
-        self.assertEqual(sidebar.command_of("/opt/sidebar.py", None, None, self.home), "python3 /opt/sidebar.py")
+    def test_the_program_finds_the_socket_where_herdr_makes_it(self):
+        find = "import service; print(service.socket_of_core())"
+        code = PROGRAM.split("import sidebar")[0] + find
+        for env, path in (({"HC_TERMINAL_SOCKET": "/a/b.sock"}, "/a/b.sock"), ({"XDG_RUNTIME_DIR": "/run/x"}, "/run/x/herdr-core/default.sock"),
+                          ({"XDG_RUNTIME_DIR": "/run/x", "HC_SESSION": "two"}, "/run/x/herdr-core/two.sock"),
+                          ({}, f"/run/user/{os.getuid()}/herdr-core/default.sock")):
+            result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), path)
 
-    def test_the_command_in_the_tab_finds_the_same_data_from_another_shell(self):
-        data = os.path.dirname(self.t3.state)
-        os.symlink(data, os.path.join(self.home, "my  t3"))
-        shell = "import os; os.chdir(os.environ['HOME']); "
-        for given, options in (("", ["--data", "my  t3"]), ("os.environ['T3CODE_HOME'] = 'my  t3'; ", [])):
-            with self.subTest(options):
-                tab = self.core.run([sys.executable, "-c", shell + given + PROGRAM, *options], labels={"herdr.tab": "x"})
-                self.until(True, lambda: b"start it again" in tab.output)
-                command = tab.page().splitlines()[-1]
-                self.assertIn(" --data ~/'my  t3'", command)
-                self.core.kill(tab.facts["address"])
-                self.until(False, lambda: tab.facts["address"] in self.core.live)
+    def test_a_command_in_a_message_runs_in_each_shell(self):
+        self.addCleanup(setattr, sidebar, "__file__", sidebar.__file__)
+        home = os.path.expanduser("~")
+        for path, command in ((f"{home}/my  files/sidebar.py", "python3 ~/'my  files/sidebar.py' tab"), ("/opt/sidebar.py", "python3 /opt/sidebar.py tab")):
+            sidebar.__file__ = path
+            self.assertEqual(sidebar.command_of("tab"), command)
 
-    def test_the_command_needs_a_tab_of_herdr(self):
-        result = subprocess.run([sys.executable, os.path.join(MOD, "sidebar.py")], capture_output=True, text=True,
-                                env={"PATH": os.environ["PATH"], "HOME": self.home})
-        self.assertEqual((result.returncode, "in a tab of Herdr" in result.stderr), (1, True))
-        hidden = self.core.run([sys.executable, "-c", PROGRAM])
-        self.assertEqual(hidden.program.wait(5), 1)
-        self.until(True, lambda: b"Open a new tab" in hidden.output)
+    def test_the_tab_needs_a_terminal_of_herdr(self):
+        code, said = self.said("tab")
+        self.assertEqual((code, "in a tab of Herdr" in said), (1, True))
 
     def test_an_address_that_is_not_a_web_address_is_an_error(self):
         for address in ("t3.example.com", "https://t3.example.com/?a=1", "https://t3.example.com/#a", "https://a\x1b]0;x"):
-            result = subprocess.run([sys.executable, os.path.join(MOD, "sidebar.py"), "--url", address], capture_output=True, text=True)
+            result = subprocess.run([sys.executable, os.path.join(MOD, "sidebar.py"), "run", "--url", address], capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, address)
 
 

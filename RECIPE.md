@@ -1,6 +1,6 @@
 # T3 threads
 
-The active threads of T3 Code show in Herdr's own list of agents, in the layout that Herdr ships. Each thread is a row below the agent that started it. All other threads are below an agent named "T3 threads". A row has the state of its thread, so the person sees which thread needs them without a look at T3 Code. An optional panel shows the full titles and the exact statuses.
+The active threads of T3 Code show in Herdr's own list of agents, in the layout that Herdr ships. Each thread is a row below the agent that started it. A program in the background makes the rows, so no tab is necessary. A row has the state of its thread, so the person sees which thread needs them without a look at T3 Code. An optional panel shows the full titles and the exact statuses.
 
 ![T3 threads](preview.png)
 
@@ -8,7 +8,6 @@ The active threads of T3 Code show in Herdr's own list of agents, in the layout 
 
 **In the sidebar**, drawn by Herdr's shipped `sheet-side`:
 
-- **An agent "T3 threads"**, which is the tab where the program runs. Its title changes to the problem when there is one, for example "T3 Code is not running".
 - **Rows below the agents.** A row has a name from the title, for example `fix-the-total-in-the-cart`, and a mark.
 
 | Status | State of the row | Herdr shows |
@@ -18,6 +17,7 @@ The active threads of T3 Code show in Herdr's own list of agents, in the layout 
 | Failed | `error` | Needs you |
 | Waiting, Done, Stopped, Unknown | `idle` | an empty dot |
 
+- **An agent "T3 threads"**, only while the optional tab is open. The threads that have no agent in Herdr are below it. Its title changes to the problem when there is one, for example "T3 Code is not running".
 - **A preview** after a click on a row (`terminal.peek`): the full title in bold, the exact status, how long, the project, and an underlined link to the thread in T3 Code.
 
 **In the panel** (optional), a mod:
@@ -49,12 +49,15 @@ When there is no list, the panel has a 13px title and a 12px `muted` text: T3 Co
 
 In the sidebar:
 
+- One command, `setup`, makes a service of systemd. The program then starts after each login, and needs no tab. If herdr-core is not there, it waits.
 - The program reads T3 Code every 5 seconds. It sends a row only a change.
-- A thread moves when its agent closes, and moves back when the agent resumes in another tab.
+- The command `status` says what the program does now, and its last problem.
+- The optional tab shows the same text. Closing it removes only the rows below it.
+- When its agent closes, a thread moves below the optional tab, or has no row if there is no tab. It moves back when the agent resumes in another tab.
 - Ctrl+C in a preview closes the row. The row stays away until the status or the time of its thread changes, or until the thread has a new question.
 - If a row ends before herdr-core has its first state, that is a failed start and not a closed row. The program tries again at the next read.
-- If a thread has no row for 12 seconds, for example because herdr-core refuses it, the title of the tab says so.
-- A new program starts no row before herdr-core has none of an earlier program. After 2 seconds, the title of the tab says that it waits.
+- If a thread has no row for 12 seconds, for example because herdr-core refuses it, the status says so.
+- A new program starts no row before herdr-core has none of an earlier program. After 2 seconds, the status says that it waits.
 - If one read fails, the rows stay for 12 seconds, but a row goes away if its agent has another program now. If T3 Code stops or has a different schema, the rows go away at once.
 - A stop of T3 Code shows as `done`, which Herdr clears when the person looks at the tab. A schema that the program does not know shows as `error`.
 - When the program ends in any way, all rows end.
@@ -77,7 +80,8 @@ In both:
 
 One folder, `mods/t3-threads`. It is a valid mod by itself.
 
-- `sidebar.py` is the program for the sidebar. It uses two calls of herdr-core, `terminal.list` and `terminal.run`, on the socket in `HC_TERMINAL_SOCKET`.
+- `sidebar.py` is the program for the sidebar, and its commands. It uses two calls of herdr-core, `terminal.list` and `terminal.run`. The socket is in `HC_TERMINAL_SOCKET`, or else in `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`.
+- `service.py` writes the unit file for systemd, and removes it.
 - `threads.py` has the rule that puts a thread below an agent. The sidebar and the panel both use it.
 - `reader.py` reads the T3 Code database in read-only mode and has the rule for the status.
 - `hermes.py` finds the Hermes session of each terminal.
@@ -87,7 +91,9 @@ One folder, `mods/t3-threads`. It is a valid mod by itself.
 - `mod.json` has `"place": "none"`, so the panel never changes a layout. It has two command palette entries, `mod.open` for a dialog and `pane.split` for a pane.
 - Six SVG icons: two chevrons, a ring, a half circle, a cross and a square.
 
-A row is `terminal.run` with the agent as `parent`, `no_notify`, `rm` and the label `t3-threads=<thread id>`. Its program is `cat` on a named pipe. Only `sidebar.py` has the other end of the pipe, so the system ends the rows when that program ends.
+A row is `terminal.run` with the agent as `parent`, `no_notify`, `rm` and the label `t3-threads=<thread id>`. Its program is `cat` on a named pipe (`gnucat` where it exists, because the `cat` of Ubuntu 26.04 needs ten times the memory). Only `sidebar.py` has the other end of the pipe, so the system ends the rows when that program ends.
+
+The program and the tab each have a lock (`flock`) in one folder, with the address of the tab in the second one. The program reads that lock to find the tab. The locks go away with their programs, also after `kill -9`. The status is a small JSON file in the same folder.
 
 The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. The input has the source of the three Python files, so it also runs on another machine without a copy. It goes in parts, because Linux takes at most 128 KiB in one argument. Only terminals of Hermes give their command line.
 
@@ -95,6 +101,10 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 
 ## Watch out
 
+- Herdr shows a child terminal only below an agent that has a tab. The program that starts the child does not need one.
+- When herdr-core restarts, the rows stay, but the connection ends. Connect again at the next read.
+- An answer that never comes also makes rows old. Give each call a limit, and end the rows at the exact time and not at the next read.
+- In a unit file, `%` and `$` have a meaning. Write `%%` and `$$`.
 - A row shows its name, and never the title of its terminal. A name has 1 to 32 characters of `a-z 0-9 - _ .`, belongs to one live terminal, and cannot look like an address, for example `t3`.
 - herdr-core cannot give a terminal another parent. To move a row, end it and start a new one. The old one keeps its name until herdr-core removed it, which can take more than half a second. Wait for that, or the row gets another name.
 - Ctrl+S stops the output of a terminal, and a program that prints then waits. Turn it off (`-ixon`) in each row and in the tab.
@@ -125,12 +135,14 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 ## Done when
 
 - `sh test/run.sh` passes, and `herdr-app check` passes for the panel.
-- In the shipped layout and without a mod, each active top-level thread shows one time, below its agent or below "T3 threads".
+- In the shipped layout, without a mod and without a tab, each active top-level thread that has an agent shows one time below it. With the optional tab, all other threads show below that.
+- After a close of the tab, a restart or a crash of herdr-core, and a start before herdr-core, the rows below the agents are there without an action of the person.
 - A thread with a session record moves with its agent after a resume in another tab.
 - An open question in a subagent thread shows "Needs you" on the top-level thread.
 - A click on the link in a preview opens the thread with the same id in T3 Code, also the second time.
 - After Ctrl+S in the tab or in a preview, all rows still change.
-- After Ctrl+C, `kill -9` or a stop of herdr-core, no row and no program is left. A second start says that the first one runs.
-- With a wrong `--data` or a changed table, there are no rows, and the tab says what is wrong.
+- After `remove` or `kill -9`, no row is left. A second start says that the first one runs.
+- After two set-ups there is one unit file, one program and one row for each thread.
+- With a wrong `--data` or a changed table, there are no rows, and `status` says what is wrong.
 - With T3 Code and the agents on a remote machine, the rows show below the remote agents.
 - The panel opens from the command palette as a dialog and in a pane, and never changes the layout.

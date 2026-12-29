@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import socketserver
 import subprocess
 import sys
@@ -79,6 +80,9 @@ class Core:
         self.refused = None  # The kind of the error for each new row.
         self.row_argv = None  # The program for each new row, in place of the one in the call.
         self.broken = None  # A function that tells if a call fails, from its method.
+        self.silent = False  # True if herdr-core takes calls but gives no answer.
+        self.answered = 0  # The time of the last answer.
+        self.connections = set()
         self.is_late = False  # The answer for a new row has no process number yet.
         self.calls = []  # The calls that came through the socket. The calls of a test are not here.
         self.remote = []  # Terminals of other machines, which herdr-core also lists.
@@ -86,14 +90,18 @@ class Core:
 
         class Connection(socketserver.StreamRequestHandler):
             def handle(self):
+                core.connections.add(self.connection)
                 for line in self.rfile:
                     request = json.loads(line)
+                    if core.silent:
+                        continue
                     core.calls.append((request["method"], request["params"]))
                     try:
                         answer = {"result": core.answer(request["method"], request["params"])}
                     except Refused as error:
                         answer = {"error": {"code": -32000, "message": str(error), "data": {"kind": str(error)}}}
                     self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], **answer}).encode() + b"\n")
+                    core.answered = time.monotonic()
 
         class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             daemon_threads = True
@@ -102,8 +110,26 @@ class Core:
                 if not isinstance(sys.exc_info()[1], ConnectionError):  # A program can end during a call.
                     super().handle_error(request, client_address)
 
-        self.server = Server(self.path, Connection)
+        self.serve = lambda: Server(self.path, Connection)
+        self.listen()
+
+    def listen(self):
+        self.server = self.serve()
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+
+    def restart(self):
+        """End each connection and make a new socket. The terminals stay, as with the holder of herdr-core."""
+        self.server.shutdown()
+        self.server.server_close()
+        os.unlink(self.path)
+        for connection in self.connections:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # The program closed it before.
+        self.connections.clear()
+        time.sleep(0.2)  # For this time, there is no herdr-core.
+        self.listen()
 
     def answer(self, method, params):
         if self.broken and self.broken(method):
