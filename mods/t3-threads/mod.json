@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "overlay": { "kind": "dialog", "width": 420, "height": 520 },
+  "palette": [
+    { "title": "T3 threads", "command": "mod.open", "args": { "name": "t3-threads" }, "words": "t3 code agents status" },
+    { "title": "T3 threads in a pane", "command": "pane.split", "args": { "direction": "right", "mod": "t3-threads" }, "words": "t3 code agents status" }
+  ]
+}

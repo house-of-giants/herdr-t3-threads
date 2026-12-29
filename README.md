@@ -1,3 +1,301 @@
-# herdr-t3-threads
+# T3 threads for Herdr
 
-Herdr mod that shows your T3 Code threads and their status, grouped by the agent that started them
+Run this one time, on the Linux machine that has T3 Code:
+
+```sh
+git clone https://source.tanstack.com/house-of-giants/herdr-t3-threads.git ~/herdr-t3-threads
+python3 ~/herdr-t3-threads/mods/t3-threads/sidebar.py setup
+```
+
+Your active T3 Code threads then show in the list of agents of the [Herdr](https://herdr.dev) desktop app. A thread sits below the Herdr agent that started it. You see which thread needs you without a look at T3 Code.
+
+For Pi, Claude Code, Codex and Hermes Agent, you do not have to tell the agent anything. The program [reads their session logs](#put-a-thread-below-its-agent) on your machine to find the agent of a thread. You can [turn that off](#turn-the-detection-off).
+
+![Herdr's own sidebar, with T3 Code threads below two agents](preview.png)
+
+It works with the layout that Herdr ships, and it needs no tab. It needs T3 Code, Python 3.9 or later, and systemd. A Mac has no systemd, so [start it yourself there](#without-systemd). There is also an [optional panel](#the-panel-optional) with more detail.
+
+This project is not affiliated with T3 Code or Herdr.
+
+## How it runs
+
+`setup` makes a small service of your user, `herdr-t3-threads.service`. It starts now and after each login, and again if it ends. It waits for Herdr if Herdr is not there yet, and finds it again after a restart or an update. Nothing that you close in Herdr stops it.
+
+If Herdr shows a remote machine and T3 Code is there, run the commands on that machine.
+
+| Command | What it does |
+| --- | --- |
+| `sidebar.py setup` | Starts the program in the background. Use it again to change an [option](#options). |
+| `sidebar.py status` | Says what the program does now, and its last problem. |
+| `sidebar.py tab` | Shows the threads that have no agent, below this tab of Herdr. |
+| `sidebar.py remove` | Stops the program and removes the service. |
+
+### Threads without an agent
+
+Herdr shows a row only below an agent that has a tab. A thread without a live agent in Herdr thus has no row. `status` says how many there are. To see them, open a new tab in Herdr and run:
+
+```sh
+python3 ~/herdr-t3-threads/mods/t3-threads/sidebar.py tab
+```
+
+The tab becomes the agent "T3 threads", and these threads show below it after a few seconds. You can close it at any time. Only its own rows go away. Leave the tab without a name of your own, because its title also tells you when something is wrong. After a restart of the computer, run the command again if you want the tab back.
+
+### Without systemd
+
+On a Mac, or on a Linux machine without systemd, nothing starts the program for you. Run this in a tab of Herdr, and leave the tab open:
+
+```sh
+python3 ~/herdr-t3-threads/mods/t3-threads/sidebar.py run
+```
+
+It takes the same options as `setup`. Nobody has tested it on a Mac.
+
+## What it shows
+
+| Status | In the sidebar | Meaning |
+| --- | --- | --- |
+| Needs you | Needs you | The thread, or a subagent below it, waits for an answer, an approval or a secret. |
+| Working | Working | The newest run is active. |
+| Waiting | Idle | The newest run is complete, but a subagent is still open or the thread watches a pull request. |
+| Failed | Needs you | The newest run failed. |
+| Done | Idle | The newest run is complete. |
+| Stopped | Idle | The newest run was interrupted, cancelled or rolled back. |
+| Unknown | Idle | The thread has no run, or T3 Code has a status that this program does not know. |
+
+If more than one status fits, the first one in the table wins. Herdr has fewer states than T3 Code, so click a row to see the exact status. The preview also has the full title, the project, the time since the last change, and a link that opens the thread in T3 Code. Hold Ctrl and click the link, or Cmd on a Mac.
+
+The name of a row comes from the title of the thread, in small letters with hyphens, because Herdr permits no other form. The name stays the same while the thread is active.
+
+The list has top-level threads. It hides archived, deleted, settled and snoozed threads, and threads that another T3 Code delegated to this one. A thread that is done, failed or stopped leaves the list after you open it in T3 Code.
+
+To hide one row, open it and press Ctrl+C. It stays away until its thread changes, or until the program starts again.
+
+If T3 Code stops, or if an update changes its data, all rows go away. `status` and the title of the tab say why. They also say when Herdr cannot show a thread.
+
+### The icon of a row
+
+Herdr takes the icon of a row from its table of programs. The rows report the app `t3`, which is not in that table, so Herdr shows its general icon for agents. You can set another icon, on the computer that shows Herdr:
+
+1. Put an image file of your choice, SVG or PNG, in `~/.config/herdr-app/my-icons/`.
+2. Add an entry `t3` to `programs` in `~/.config/herdr-app/programs.json`:
+
+```json
+{
+  "programs": {
+    "t3": {
+      "name": "T3 Code",
+      "icon": "my-icons/threads.svg",
+      "tint": true,
+      "tile": "#334155",
+      "color": "#ffffff"
+    }
+  }
+}
+```
+
+If you have a `programs.json` already, do not replace it. Add only the `t3` entry to its `programs`, and keep all the rest.
+
+`icon` is a path in `~/.config/herdr-app`. With `"tint": true`, Herdr uses only the shape of the image and gives it one color. Use `false` for an image that has its own colors. `tile` and `color` are for layouts that draw the icon on a colored tile. Herdr reads the file when you save it. Rows that are already there can keep the old icon until one of them changes its status, or until you start the Herdr app again.
+
+This project does not ship the T3 logo, because it belongs to T3 Tools, Inc., and the license of T3 Code's source code does not cover it. See the [trademark policy of T3 Code](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md). You choose the image file.
+
+## Options
+
+`setup` has three options. A second `setup` replaces the first one, so give all the options that you want to keep.
+
+- `--data DIRECTORY` is the T3 Code data directory. The default is `T3CODE_HOME`, or `~/.t3`.
+- `--url ADDRESS` is the base address of T3 Code in your browser, for example `https://t3.example.com`. Then the link in a preview opens this address. Without it, the link opens the T3 Code desktop app on the computer that shows Herdr. If T3 Code runs without its desktop app, there is a second link to its local address, which works only on the same machine.
+- `--no-detect` reads no session log of an agent. See [Turn the detection off](#turn-the-detection-off).
+
+## Put a thread below its agent
+
+T3 Code does not store which program started a thread. This program has two ways to know it. Nothing guesses from a title, a folder or a time alone.
+
+### Pi, Claude Code, Codex and Hermes Agent
+
+Ask the agent for a T3 Code thread, and the thread shows below it. The program finds the agent in the agent's own session log. It takes an agent only if one command in the log has all of these:
+
+1. The command runs `t3 thread start`.
+2. The output of the same command has the id of the thread, and the command itself does not.
+3. T3 Code created the thread while this command ran.
+
+An agent that only lists a thread, reads it or sends a message to it is thus not its agent. If two sessions fit, the thread has no agent. The thread belongs to the session of the agent, so it follows the agent when you resume the session in another tab. It leaves the tab when you start another agent or a new session there.
+
+There is one limit: if a start fails, and the same command also prints the id of a thread that somebody else created in those same seconds, that thread shows below this agent. A [record](#all-other-agents) corrects it.
+
+These threads have no certain proof, and so no agent:
+
+- **Codex with its shared background server.** A Codex that you installed by itself can use one server for all its tabs, and nothing tells which tab has which session. Start it with `codex --no-daemon`. Herdr does that when it starts Codex. With the server, do not use `record.py` without options either, because the server gives each command the terminal of the tab that started the server.
+- **A command in the background**, for example `run_in_background` of Claude Code, or a command that Claude Code moves to the background because it needs too long. The output is then not the result of the command.
+- **A command with the ids of more new threads than it has starts**, for example `t3 thread start …; t3 thread list` at the moment when another agent also starts a thread. Older threads in the list are fine.
+- **`--wait` with an output that goes to a pipe, a file or a variable**, for example `t3 thread start --wait … | tail -n 1` or `r=$(t3 thread start --wait --json …)`. The output of the call can then be only the reply of the thread, and a reply can name other threads. A pipe, a `>` or a `$( )` in a later command of the same call has the same effect, and so has a `case` with `|` or a list such as `a=(1 2)`. A `>` counts there also if it only compares, for example `[[ $a > $b ]]`, but `2>` and `>&2` do not count. `--wait` alone is fine. Two rare forms are not seen, an output that goes to a file by way of a number or of the errors, for example `exec 3>r.json; t3 thread start --wait … >&3` or `2>r.json 1>&2`: if the reply then names a thread that somebody else created in that same time, that thread can show below this agent.
+- **A start that is not in the command as such**, for example in a script file, a shell function, an alias or `eval`. For a script, the log has only its name. Some rare options before the start have the same effect, for example `xargs -d` or `bash -e -c`.
+- **A thread that an agent starts with the MCP tools of T3 Code**, and not with the command `t3`.
+- **Pi with an older herdr-core.** Since herdr-core 0.1.23, Herdr knows the session of Pi. With 0.1.14, the program can see it only while Pi runs a command, and only on Linux. After a start, a thread of Pi has no agent until Pi runs a command that needs a quarter of a second. After `/new`, the threads of the earlier session stay below Pi until then. `t3 thread start` needs longer than that. The panel does not know the session of Pi there.
+- **Hermes Agent after `/branch` with an older herdr-core.** The threads of the earlier session stay below the agent until the next start, `/new` or `/resume`, and the new ones have no agent until then.
+
+If a session is open in two tabs, its threads have no agent until you close one of them. After `/new` or `/clear`, the threads of the earlier session have no agent until you resume that session.
+
+### Turn the detection off
+
+```sh
+python3 ~/herdr-t3-threads/mods/t3-threads/sidebar.py setup --no-detect
+```
+
+The program then reads no session log, removes what it found before, and does not use what another Herdr session of yours finds. Add your other [options](#options) to the command. Only threads with a record have an agent then.
+
+[Without systemd](#without-systemd), end the program with Ctrl+C, and start `run` again with `--no-detect` and your other options.
+
+### All other agents
+
+An agent can record itself, with one command after it starts a thread. A record always wins over the detection. Tell your agent to use this in place of `t3 thread start`, for example in its `AGENTS.md`:
+
+```sh
+id="$(t3 thread start . "Fix the login page")"
+python3 ~/herdr-t3-threads/mods/t3-threads/record.py "$id"
+```
+
+`record.py` takes the first of these that it finds in its environment:
+
+1. `HERMES_SESSION_ID`, the session of a [Hermes Agent](https://github.com/NousResearch/hermes-agent).
+2. `HC_TERMINAL_ID`, the Herdr terminal. Herdr sets it for each program in its terminals.
+
+A record with a session follows the agent when you resume it in another tab. A record with a terminal is good while that terminal exists. It follows the terminal and not the agent: if you end the agent and start another one in the same terminal, the threads of the first agent show below the second one. When the terminal closes, its threads show only below the optional tab. The four agents above need no record, and without one their threads follow the session.
+
+You can also name the source yourself:
+
+```sh
+python3 ~/herdr-t3-threads/mods/t3-threads/record.py THREAD_ID --terminal t7
+python3 ~/herdr-t3-threads/mods/t3-threads/record.py THREAD_ID --agent hermes --session SESSION_ID
+```
+
+The record is a small JSON file on the machine that has T3 Code. Any program can write one. The name is the thread id with URL encoding, and the content has one of two forms:
+
+```sh
+~/.local/state/herdr-t3-threads/THREAD_ID.json
+
+{"terminal": "t7", "created": 1764547200000}
+{"agent": "hermes", "session": "SESSION_ID"}
+```
+
+`created` is the start of the terminal, `created_ms` in the output of `hc get t7 --json`. It is necessary because an address can come back, and two Herdr sessions can have the same address.
+
+The agent must run on the machine that has T3 Code.
+
+A session works for `pi`, `claude-code`, `codex` and `hermes`. All other agents can use the terminal.
+
+### Add an agent
+
+Write one small file like `pi.py`, with two functions, and add one line to `AGENTS` in `threads.py`:
+
+- `sessions(terminals)` gives the session of each terminal with this agent. Leave a terminal out if its session is not certain.
+- `calls(session, memory, until)` gives the new commands of a session that can start a thread, each with its start, its end and its output.
+
+`logs.py` has the parts that most logs need, and `shell.py` finds the start in a command. For the panel, add the name of the file to `SOURCES` in `main.js`. If `sessions` needs the arguments of the program, add the agent to `WITH_SESSIONS` in `model.js` too.
+
+## The panel (optional)
+
+The panel is a Herdr mod. It shows the full titles and the exact status of all threads in one list, and a click opens a thread directly.
+
+![The panel as a dialog](panel.png)
+
+Install it on the computer that shows Herdr. If T3 Code is on another machine, first get the files on this computer too, with the `git clone` command from the top of this page. Then copy the folder:
+
+```sh
+mkdir -p ~/.config/herdr-app/mods
+cp -R ~/herdr-t3-threads/mods/t3-threads ~/.config/herdr-app/mods/
+```
+
+The command palette then has two entries. **T3 threads** opens the panel as a dialog, and **T3 threads in a pane** puts it beside your terminal. It does not change your layout. To dock it in a personal layout, add `{"id": "t3", "type": "block", "content": {"mod": "t3-threads"}, "size": {"px": 280}}` to the `children` of the first row in the file of that layout.
+
+With T3 Code on the same computer and in its default directory, there is nothing to set. If not, create `~/.config/herdr-app/mods/t3-threads/settings.json`. Each setting is optional:
+
+```json
+{
+  "machine": "build-box",
+  "data": "~/.t3",
+  "url": "https://t3.example.com"
+}
+```
+
+`machine` is the name of the machine that has T3 Code, from `hc machine ls`. `data` and `url` are the same as the options above. The panel reads the file as soon as you save it.
+
+## What it runs and reads
+
+`sidebar.py` reads T3 Code every 5 seconds. It has no tab and no window. Each row is a small terminal of Herdr with two `cat` programs that wait for text and do nothing else. The program lists terminals and starts its own rows. It has no function that ends, renames, labels or types into a terminal. When it ends in any way, also by `kill -9`, its rows end too. An agent gets no notes about the rows below it.
+
+With 50 threads, all of it together used about 45 MB of memory, and the program 20 MB of that. The rows use GNU `cat`. Ubuntu 26.04 has it under the name `gnucat`, and its own `cat` needs ten times the memory. The programs and herdr-core used less than 1% of one processor core.
+
+The detection reads only the logs of agents that run now. It reads each log one time and then only what is new, with a limit of about half a second of work every 5 seconds. It does not read a line of more than 4 MB. With 50 threads and 800 MB of old logs of four agents, it used about one second of processor time after the start. After that, a read needed about 2 milliseconds.
+
+`record.py` asks `hc` for the start of a terminal, and writes one file.
+
+The panel starts `python3` every 5 seconds, and only while the window is visible. Each open panel reads for itself. With `machine` set, Herdr runs the program there. The source goes there in the arguments, so no file stays on that machine. The arguments also have the numbers and addresses of your terminals there, and for Hermes the command line. The panel reads no command and no output in a session log. It uses what `sidebar.py` found.
+
+Both read these files and write to none of them:
+
+- `userdata/statev2.sqlite` in the T3 Code data directory, in read-only mode. This gives thread titles, project names, statuses and times. The program does not read messages or login data of T3 Code. While T3 Code is stopped, SQLite can create its two helper files, `-shm` and `-wal`, beside the database. T3 Code makes the same files when it runs. The same is true for `state.db` of Hermes.
+- `environment-id`, `server-runtime.json` and `desktop-host-scope` in the same directory. A link needs the first two, and the third one tells if you use the desktop app. The process number in the second file tells if T3 Code runs. After a crash another program can have this number, so the program also looks at the start time of that process. If the time does not show that it is T3 Code, it must have the database open.
+- The records in `~/.local/state/herdr-t3-threads`.
+- To know which session a terminal has: `herdr-core/*/terminals.json` in `~/.local/state`, the state of herdr-core. For Claude Code, `~/.claude/sessions`. For Codex, the names of its open files. For Pi with an older herdr-core, `PI_SESSION_ID` in the environment of the commands that Pi runs. For Hermes, `~/.hermes/terminal-sessions` and the links between sessions in `~/.hermes/state.db`.
+
+`sidebar.py` also reads the session logs of the four agents, but only of sessions that are open in Herdr now:
+
+| Agent | Log |
+| --- | --- |
+| Pi | `~/.pi/agent/sessions` |
+| Claude Code | `~/.claude/projects`, with the logs of its subagents |
+| Codex | the log that Codex has open, by default in `~/.codex/sessions` |
+| Hermes Agent | `~/.hermes/state.db` |
+
+**These logs have your conversations.** The program reads them on this machine, looks for commands with `thread start` and their output, and forgets the rest. It writes nothing to them and sends nothing. It keeps only the thread id, the name of the agent and the session id, in one small file for each active thread in `~/.local/state/herdr-t3-threads/found`. It never prints a part of a log, also not in an error. A log with a form that it does not know gives no agent, and nothing else changes. To stop this, [turn the detection off](#turn-the-detection-off).
+
+If you set `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `HERMES_HOME` or `XDG_STATE_HOME` for these programs, set it also when you run `setup`, which keeps it.
+
+`sidebar.py` keeps two locks, its status and its pipes in one folder beside the records. If something removes this folder, the program ends, and the service starts it again. `setup` writes one file, `~/.config/systemd/user/herdr-t3-threads.service`, and turns it on with `systemctl --user`. If you run `setup` in a tab of Herdr, that file also has the address of Herdr's socket. Nothing here sends telemetry or has controls that change a thread or an agent. The only network use is a click on a link, and the connection that Herdr has to your machines.
+
+## Limits
+
+- In an agent, `hc wait --children` also counts the threads below that agent. `all` waits until none of them works, and `any` ends when one of them stops. To wait for one helper, use its name: `hc wait NAME`.
+- If you give a row its own pane with **keep**, the pane is yours, but the row still follows its thread. It ends when the thread leaves the list or moves to another agent, and when T3 Code or this program stops. When herdr-core stops, Herdr puts a shell in that pane.
+- If you press Ctrl+C in the optional tab, an older herdr-core, such as 0.1.14, keeps the tab in the list of agents until you close it.
+- One user has one service, for one Herdr session and one T3 Code. If herdr-core has its own socket path or session name, run `setup` in a tab of that Herdr.
+- Tested with Herdr 0.1.21, herdr-core 0.1.14 and 0.1.23, and T3 Code 0.1.15 and 0.1.17, on Linux. The detection is tested with Pi 1.12.0, Claude Code 2.1.354, Codex 0.180.0 and Hermes Agent 1.1.2, and with T3 Code 0.1.17. It does not work on Windows.
+- T3 Code's database is not a public interface. The program checks the tables on each read. If an update changes them, it says that the version is not supported.
+- The session logs of agents are not public interfaces either. After an update of an agent, its new threads can have no agent.
+
+## Update and uninstall
+
+To update:
+
+```sh
+git -C ~/herdr-t3-threads pull
+systemctl --user restart herdr-t3-threads
+```
+
+[Without systemd](#without-systemd), end the program with Ctrl+C after the pull, and start `run` again with your options.
+
+If you use the panel, copy its folder again. Your settings stay.
+
+Older versions did not read session logs. After the update, the program does. If you do not want that, run `setup --no-detect` with your options in place of the restart.
+
+The first version ran in a tab. To change to the service, run `git pull`, then `setup` with your options, then close the old tab. The service waits until the old program ends, so there are never two.
+
+To uninstall:
+
+1. Run `python3 ~/herdr-t3-threads/mods/t3-threads/sidebar.py remove`.
+2. Close the tab "T3 threads" and each pane that shows the panel.
+3. If you added the panel to a layout, remove its block from the file of that layout.
+4. Delete `~/herdr-t3-threads`, `~/.local/state/herdr-t3-threads`, `~/.config/herdr-app/mods/t3-threads` and `~/.config/herdr-app/data/t3-threads`.
+
+## Tests
+
+```sh
+sh test/run.sh
+```
+
+The tests need Python 3.9 or later and Node.js 20 or later. They install nothing.
+
+## License
+
+[Apache-2.0](LICENSE)
