@@ -23,7 +23,8 @@ BEFORE = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"
           "timeout", "nice", "xargs", "{}", "npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun", "dlx", "x"}
 LOOPS = {"for", "while", "until", "xargs"}  # These can run one command more than one time.
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
-VALUED = {"-I", "-u", "-s", "-k", "-P", "-L"}  # These options of the programs in BEFORE have a value in the next word.
+VALUED = {"xargs -I", "xargs -P", "xargs -L", "env -u", "sudo -u", "timeout -s", "timeout -k"}  # These options have a value in the next word.
+ELSEWHERE = ["|"]
 
 
 class Unknown(Exception):
@@ -33,17 +34,20 @@ class Unknown(Exception):
 class Start:
     """What the output of a command can prove: the largest number of threads, and the ids that do not count."""
 
-    def __init__(self, most, waits, known):
-        self.most, self.waits, self.known = most, waits, known
+    def __init__(self, most, waits, is_elsewhere, known):
+        self.most, self.waits, self.is_elsewhere, self.known = most, waits, is_elsewhere, known
 
     def ids_in(self, output):
         """Give the ids of the threads that the command can have started."""
+        if self.is_elsewhere:  # A later command can print only the reply, and the reply can look like the line of T3 Code.
+            return set()
         return set(WITH_WAIT.findall(output)[:1] if self.waits else ID.findall(output)) - self.known
 
 
 def commands_in(text):
     """Give the words of each simple command in a shell text, also of those in $( ), ( ) and ` `.
 
+    ELSEWHERE comes after the commands that write to a pipe or into a $( ).
     A text in quotes stays in its word.
     """
     found, outer = [], []  # `outer` has the commands around a $( ), as (its closing sign, words, word, is quoted, is a list).
@@ -94,6 +98,8 @@ def commands_in(text):
         elif outer and sign == outer[-1][0] and not quoted:
             end()
             _, words, word, quoted, is_list = outer.pop()
+            if word is not None:  # A ( ) that is no $( ) has no word before it.
+                found.append(ELSEWHERE)
         elif pair == "$(" or sign == "`" or sign == "(" and not quoted:
             outer.append(("`" if sign == "`" else ")", words, None if sign == "(" and word is None else add(""), quoted, is_list))
             is_list = sign == "(" and (is_list or word is not None)  # For example a=(b c). Its words are no command, but a $( ) in it is.
@@ -104,6 +110,8 @@ def commands_in(text):
                 word = None
         elif sign in "\n;&|)" and not quoted:
             end()
+            if sign == "|" and text[at:at + 1] != "|" and text[at - 2:at - 1] != "|":
+                found.append(ELSEWHERE)
             if sign == "\n" and ends:
                 at = after_documents(text, at, ends)
                 ends = []
@@ -131,8 +139,11 @@ def after_documents(text, at, ends):
 
 def program_at(words):
     """Give the position of the program after the words that can stand before it."""
+    before = ""
     for at, word in enumerate(words):
-        if os.path.basename(word) not in BEFORE and words[max(at - 1, 0)] not in VALUED and not re.match(r"\w+=|-|\d+(\.\d+)?[smhd]?$", word):
+        if os.path.basename(word) in BEFORE:
+            before = os.path.basename(word)
+        elif f"{before} {words[at - 1]}" not in VALUED and not re.match(r"\w+=|-|\d+(\.\d+)?[smhd]?$", word):
             return at
     return len(words)
 
@@ -144,8 +155,8 @@ def is_start(words):
 
 
 def read(text, depth=0):
-    """Give the largest number of starts, and if one of them waits."""
-    starts, waits, is_loop = 0, False, False
+    """Give the largest number of starts, if one of them waits, and if the output of one that waits can go elsewhere."""
+    starts, waits, is_elsewhere, is_loop = 0, False, False, False
     for words in commands_in(text):
         at = program_at(words)
         program = words[at:]
@@ -154,8 +165,9 @@ def read(text, depth=0):
             starts, waits = starts + 1, waits or any(re.match("--wait(=|$)", word) for word in program)
         elif depth < 3 and len(program) > 2 and os.path.basename(program[0]) in SHELLS and re.fullmatch(r"-[a-z]*c", program[1]):
             inner = read(program[2], depth + 1)
-            starts, waits = starts + inner[0], waits or inner[1]
-    return math.inf if starts and is_loop else starts, waits
+            starts, waits, is_elsewhere = starts + inner[0], waits or inner[1], is_elsewhere or inner[2]
+        is_elsewhere = is_elsewhere or waits and (words is ELSEWHERE or any(re.match("1?>", word) for word in words))
+    return math.inf if starts and is_loop else starts, waits, is_elsewhere
 
 
 def start_in(text):
@@ -163,7 +175,7 @@ def start_in(text):
     if len(text) > LONGEST or not re.search(r"\bstart\b", text):
         return None
     try:
-        most, waits = read(text)
+        most, waits, is_elsewhere = read(text)
     except Unknown:
         return None
-    return Start(most, waits, set(ID.findall(text))) if most else None
+    return Start(most, waits, is_elsewhere, set(ID.findall(text))) if most else None

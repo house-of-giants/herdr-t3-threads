@@ -135,7 +135,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - On macOS without the developer tools, each start of `python3` can open an install dialog. After this failure, the panel waits 60 seconds.
 - The words `t3 thread start` in a log are not a start. They can be in a prompt, a commit message, a comment or a here-document. Read the command as a shell does.
 - An agent that lists threads has their ids in its output too. Compare the time of each thread with the time of the call, and count the starts. Do not try to know what each other command prints: a shell has too many ways. One case stays: a start that fails, in a call that also prints the id of a thread that somebody else created in that same time.
-- `t3 thread start --wait` also prints the reply of the thread, which can have ids of other threads. Only the first id counts.
+- `t3 thread start --wait` also prints the reply of the thread, which can have ids of other threads. Only the first id that T3 Code writes counts, and none if the output goes to a pipe, a file or a variable.
 - A fork or a branch of a session has a copy of the older calls. Claude Code marks a copy with the id of the first session. In Pi and Hermes, a copy is older than its new session. In Codex, each line has the id of its session.
 - A wrapper with the name `t3` does not see each start. Agents also use the full path of T3 Code's own file in `~/.t3/runtime`.
 - Codex can have one server for all its tabs. Then `HC_TERMINAL_ID` in a command is the terminal that started the server, and not the tab of the session.

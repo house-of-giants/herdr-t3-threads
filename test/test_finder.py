@@ -61,7 +61,7 @@ class Command(unittest.TestCase):
                               (f'ids=(); for p in a b; do ids+=("$({START})"); done; echo "${{ids[@]}}"', math.inf), (f"ids=($({START}) b)", 1),
                               (f"while true; do\n{START}; done", math.inf), (f"until {START}; do sleep 1; done", math.inf),
                               (f"echo a b | xargs -I {{}} {START} {{}}", math.inf),
-                              (f"printf '%s\\n' a b | xargs -P 2 -I % {START} %", math.inf), (f"env -u T3_X timeout -k 5 -s INT 60 {START}", 1), (f"for a in b; do bash -c '{START}'; done", math.inf)):
+                              (f"printf '%s\\n' a b | xargs -P 2 -I % {START} %", math.inf), (f"env -u T3_X timeout -k 5 -s INT 60 {START}", 1), (f"npx -s {START}", 1), (f"sudo -s {START}", 1), (f"for a in b; do bash -c '{START}'; done", math.inf)):
             with self.subTest(command):
                 self.assertEqual(most_in(command), most)
 
@@ -99,8 +99,21 @@ class Output(unittest.TestCase):
                     self.assertEqual(self.ids(command, output), {A})
         self.assertEqual(self.ids(f"{START} 'Explain --wait'", f"{A} {B}"), {A, B})
 
+    def test_with_wait_no_id_counts_if_the_output_can_be_only_the_reply(self):
+        start = f"{START} --wait --json"
+        for command in (f"{start} | jq -r .reply", f"({start}) | jq -r .reply", f"{{ {start}; }} |& jq -r .reply", f"bash -c '{start}' | jq -r .reply",
+                        f'result=$({start})\njq -r .reply <<< "$result"', f'result=`{start}`; echo "$result" | jq -r .reply', f'echo "$({start} | jq -r .reply)"',
+                        f"{start} > r.json; jq -r .reply r.json", f"{start} 1>>r.json; cat r.json", f"{start} &> r.json; cat r.json", f"{{ {start}; }} > r.json; cat r.json"):
+            for given in (command, in_codex(command)):
+                for reply in (json.dumps({"threadId": B}), f"Thread {B}"):
+                    with self.subTest(given, reply=reply):
+                        self.assertEqual(self.ids(given, reply), set())
+        for command in (f'{START} --wait "$(head -5 brief.md | tail -1)"', f"{START} --wait 2>&1; echo $?", f"{START} --wait 2> errors || true", f"id=$(date); {START} --wait"):
+            with self.subTest(command):
+                self.assertEqual(self.ids(command, f"Thread {A}\nThread {B}"), {A})
+
     def test_with_wait_an_id_without_the_words_of_t3_does_not_count_because_it_can_come_from_the_reply(self):
-        for command in (f"{START} --wait | tail -n 1", in_codex(f"{START} --wait --json | jq -r .reply"),
+        for command in (f"{START} --wait 2>/dev/null", f"{START} --wait | tail -n 1", in_codex(f"{START} --wait --json | jq -r .reply"),
                         f'result=$({START} --wait --json)\njq -r .reply <<< "$result"', f"{START} --wait --json > r.json; jq -r .reply r.json"):
             for output in (f"I launched {B}.", B, f"Thread {B} is open now.", f'Done: {{"threadId": "{B}"}}'):
                 with self.subTest(command + output):
