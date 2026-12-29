@@ -115,18 +115,20 @@ T3 Code does not store which program started a thread. This program has two ways
 
 Ask the agent for a T3 Code thread, and the thread shows below it. The program finds the agent in the agent's own session log. It takes an agent only if one command in the log has all of these:
 
-1. The command runs `t3 thread start`, and nothing else that can print the id of a thread.
-2. The output of the same command has the id of the thread.
+1. The command runs `t3 thread start`.
+2. The output of the same command has the id of the thread, and the command itself does not.
 3. T3 Code created the thread while this command ran.
 
 An agent that only lists a thread, reads it or sends a message to it is thus not its agent. If two sessions fit, the thread has no agent. The thread belongs to the session of the agent, so it follows the agent when you resume the session in another tab. It leaves the tab when you start another agent or a new session there.
+
+There is one limit: if a start fails, and the same command also prints the id of a thread that somebody else created in those same seconds, that thread shows below this agent. A [record](#all-other-agents) corrects it.
 
 These threads have no certain proof, and so no agent:
 
 - **Codex with its shared background server.** A Codex that you installed by itself can use one server for all its tabs, and nothing tells which tab has which session. Start it with `codex --no-daemon`. Herdr does that when it starts Codex. With the server, do not use `record.py` without options either, because the server gives each command the terminal of the tab that started the server.
 - **A command in the background**, for example `run_in_background` of Claude Code, or a command that Claude Code moves to the background because it needs too long. The output is then not the result of the command.
-- **A start together with a command that can print other thread ids**, for example `t3 thread start …; t3 thread list` or `t3 thread start … || cat notes.txt` as one command. The start can fail, and the id in the output is then of another thread. The program knows a small number of commands that are fine, such as `cd`, `echo`, `git status`, `jq` and `tail` on the output of the start, and a short `python3 -c` that only reads JSON. They must name no file, and use no wildcard outside quotes and no variable that the same call did not set. With any other command in the call, for example `npm test` or `ls`, the thread has no agent.
-- **`--wait` with a filter**, for example `t3 thread start --wait … | tail -n 1`, or with more than one start in the same command. The reply of the thread is then in the same output, and can name other threads. `--wait` alone is fine.
+- **A command with the ids of more new threads than it has starts**, for example `t3 thread start …; t3 thread list` at the moment when another agent also starts a thread.
+- **`--wait` with a filter after it**, for example `t3 thread start --wait … | tail -n 1`. The reply of the thread is in the same output, and can name other threads. `--wait` alone is fine.
 - **A start in a script file.** The log has only the name of the script.
 - **A thread that an agent starts with the MCP tools of T3 Code**, and not with the command `t3`.
 - **Pi with an older herdr-core.** Since herdr-core 0.1.23, Herdr knows the session of Pi. With 0.1.14, the program can see it only while Pi runs a command, and only on Linux. After a start, a thread of Pi has no agent until Pi runs a command that needs a quarter of a second. After `/new`, the threads of the earlier session stay below Pi until then. `t3 thread start` needs longer than that. The panel does not know the session of Pi there.
@@ -222,7 +224,7 @@ With T3 Code on the same computer and in its default directory, there is nothing
 
 With 50 threads, all of it together used about 45 MB of memory, and the program 20 MB of that. The rows use GNU `cat`. Ubuntu 26.04 has it under the name `gnucat`, and its own `cat` needs ten times the memory. The programs and herdr-core used less than 1% of one processor core.
 
-The detection reads only the logs of agents that run now. It reads each log one time and then only what is new, with a limit of about half a second of work every 5 seconds. It does not read a line of more than 4 MB. With 50 threads and 800 MB of old logs of four agents, it used about half a second of processor time after the start. After that, a read needed about 2 milliseconds.
+The detection reads only the logs of agents that run now. It reads each log one time and then only what is new, with a limit of about half a second of work every 5 seconds. It does not read a line of more than 4 MB. With 50 threads and 800 MB of old logs of four agents, it used about one second of processor time after the start. After that, a read needed about 2 milliseconds.
 
 `record.py` asks `hc` for the start of a terminal, and writes one file.
 

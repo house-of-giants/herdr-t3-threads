@@ -20,72 +20,50 @@ START = 't3 thread start . "Fix it"'
 
 
 def most_in(command):
-    """Give the largest number of threads of a command, or 0 if its output is no proof."""
+    """Give the largest number of threads of a command, or 0 if it has no start."""
     start = shell.start_in(command)
     return start.most if start else 0
 
 
-def in_codex(command, shell="/bin/zsh"):
+def in_codex(command, program="/bin/zsh"):
     """Give a command in the form that the log of Codex has."""
-    return shlex.join([shell, "-lc", command])
+    return shlex.join([program, "-lc", command])
 
 
 class Command(unittest.TestCase):
     def test_a_start_at_the_place_of_a_command_counts(self):
         for command in (START, "/home/me/.t3/runtime/versions/0.1.15/t3 thread start --json . hi", f"cd /work && {START}",
-                        f'id="$({START})"\necho "$id"', f"id=$({START}); echo $id", f"id=`{START}`", f"({START})",
+                        f'id="$({START})"\necho "$id"', f"id=$({START}); echo $id", f"id=`{START}`", f"({START})", f"{{ {START}; }}",
                         "T3=~/bin/t3; $T3 thread start . hi", '"${T3_BIN}" thread start . hi', "npx -y t3@latest thread start . hi",
-                        f"T3CODE_HOME=/x timeout 60 {START}", f"for each in a b; do {START}; done", f"if true; then {START}; fi",
-                        f"bash -lc '{START}'", "t3 thread start . - <<'EOF'\nDon't stop (yet\nEOF", "t3 thread \\\n  start . hi",
-                        f"cat <<-X\nhello\n\tX\n{START}", f"# Don't wait\n{START}", f"[ -f a ] && {{ [[ -d b ]]; }}; echo 'Done? [1] {{2}} **'; {START}", f"X=1; echo ${{X}} {{}} >&2; {START}", f"command -v t3 && {START} | /usr/bin/tail -n 1", f"yarn dlx {START}", f"echo 'a b' | xargs -n 1 {START}", f"{START} 2>&1 | tail -1",
-                        f"cat > /tmp/p.md <<'EOF'\nUse `x` and $(y)\nEOF\n{START} \"$(cat /tmp/p.md)\"", f"t3 --version; t3 project list && {START}",
-                        "t3 thread start . - <<EOF\nIt is $(date)\nEOF", f"{START} --json 2>/dev/null | jq -r '.threadId'", f"{START} | cut -d ' ' -f 2",
-                        f"{START} | sed 's/^Thread //'", f"{START} | sed -n '1p'", f"date +%s; {START}", f"id=$({START}); echo \"$HOME $? ${{id}}\"", f"{START} | grep -oE 'mcp:.*' | sort -u | head -1", f"{START} --json | jq -r .threadId", f"set -euo pipefail; export A=1 B; {START}", f"git status --short && git rev-parse HEAD; {START}",
-                        f"{START} --json | python3 -c \"import json, sys; print(json.load(sys.stdin)['threadId'])\"",
-                        "t3 thread start . 'Support x << EOF'", f"echo $'it\\'s'; {START}", f"T3=$(ls -d ~/x/*/t3 | tail -n 1); {START} > /dev/null"):
+                        f"T3CODE_HOME=/x /usr/bin/timeout 60 {START}", f"if true; then {START}; fi", f"case x in\nx) {START};;\nesac",
+                        f"bash -lc '{START}'", "t3 thread start . - <<'EOF'\nDon't stop (yet\nEOF", "t3 thread start . - < brief.md",
+                        "t3 thread \\\n  start . hi", f"cat <<-X\nhello\n\tX\n{START}", f"# Don't wait\n{START}", f"{START} 2>&1 | tail -1",
+                        f"cat > /tmp/p.md <<'EOF'\nUse `x` and $(y)\nEOF\n{START} \"$(cat /tmp/p.md)\"", f"{START} --json | jq -r .threadId",
+                        f"{START}; ./deploy.sh", f"npm test && {START}", f"{START} || cat notes.txt", "cat brief.md | t3 thread start . -",
+                        f"files=(a 'b c'); cat <(date) $((1 + 2)); {START}", "t3 thread start . 'Support x << EOF'", f"echo $'it\\'s'; {START}"):
             for given in (command, in_codex(command), in_codex(command, "/opt/homebrew/bin/bash")):
                 with self.subTest(given):
-                    self.assertGreaterEqual(most_in(given), 1)
+                    self.assertEqual(most_in(given), 1)
 
     def test_the_words_in_a_text_or_in_another_command_do_not_count(self):
         for command in ("echo 't3 thread start . hi'", 'grep "t3 thread start"', "true # t3 thread start",
                         f"cat > notes.md <<EOF\n{START}\nEOF", f"cat <<-'X' <<Y\n{START}\n\tX\n{START}\nY", "t3 thread send start hi",
                         "t3 thread list", "mt3 thread start", "echo t3 thread start", f"echo 'a\n{START}\n'", "'t3 thread start",
                         f"cat <<\\EOF\n{START}\nEOF", f"cat <<E'O F'\n{START}\nEO F", f"echo $'it\\'s\n{START}'",
-                        "cmd=(t3 thread start . hi)", "t3 thread start . 'hi"):
-            with self.subTest(command):
-                self.assertEqual(most_in(command), 0)
-
-    def test_a_start_with_a_command_that_can_print_the_id_of_another_thread_is_no_proof(self):
-        for other in ("t3 thread list", "t3 --json thread list", "$T3 list", "$BIN thread list", "echo $(t3 thread show x)", 'bash -c "t3 thread list"',
-                      "eval 't3 thread list'", "echo $'it\\'s'; t3 thread list", "timeout -s KILL 5 t3 thread list", "echo x | xargs -I {} t3 thread list",
-                      "ssh box t3 thread list", "sqlite3 t3.sqlite 'select thread_id from threads'", "./list.sh", "bash list.sh", "cat ids", "cat <ids", "cat<ids",
-                      "head -n 1 ids", "sed -n p ids", "jq . ids", "jq -n --slurpfile a ids '$a'", "grep -r mcp", "grep -rh mcp", "grep -f ids", "grep -e'^mcp:' ids", "grep -m1 -emcp ids", "sed -es/a/b/ ids", "echo $THREAD_ID", "printf %s \"${THREAD_ID}\"", "cat <<X\n$THREAD_ID\nX",
-                      "tail -f ids", "cat >&2 -t : ids", "cat 2>&1 : ids", "sh -c 1 \"$THREAD_ID\"", "cd $THREAD_ID", "( exit \"$THREAD_ID\" )", "touch notes*", "ls", "ls notes", "echo *", "for a in *; do echo $a; done", "grep *", "grep {mcp,ids}", "grep {'mcp',ids}", "grep [a-z]cp", "X=*; echo $X", "npm test", "npm ls", "yarn echo", "npx -y cat", "./scripts/test", "bin/echo", "/opt/cat", "X='print(1)'; python3 -c \"$X\"",
-                      "python3 -c \"$(echo x)\"", "bash -c \"$(echo cat ids)\"", "X='; cat ids'; bash -c \"echo $X\"", "bash -c \"echo $(echo '; cat ids')\"", "X='mcp ids'; grep $X", "grep x$(echo ' ids')",
-                      "d='r ids'; sed \"$d\"", "X=env; echo {} | jq \"$X\"", "X=ids; cat `echo ids`", "command -v t3; command cat ids", "python3 -c \"import sys; print(sys._getframe().f_builtins['op' + 'en']('ids').read())\"", "echo | sed -n -e'1r ids'", "echo | sed --expression='1e cat ids'", "env", "env | grep T3", "command env", "export", "export -p", "set", "set -o",
-                      "declare -p", "jq -n env", "echo {} | jq env", "cat 2>/dev/null<ids", "cat 2> /dev/null<ids", "sh -c cat 2>/dev/null<ids", "cat -n 1", "tail -q 2",
-                      "git status -v", "git branch -v", "git checkout main", "echo 'a' | tee /dev/null ids <ids", "printenv", "sort -oout ids", "echo ids | xargs cat", "echo ids | xargs -n 1 head -n 1", "for a in b; do cat; done < ids", "{ cat; } < ids",
-                      "sh -c cat < ids", "head -n1<ids", "for a in b; do cat; done 0<ids", "date -f ids", "echo | sed '1r ids'", "echo | sed 's/a/b/;1e t3 thread list'", "echo | sed 's/.*/t3 thread list/e'",
-                      "jq -n 'import \"ids\" as $a; $a'", "cut -f *", "grep --rec mcp", "grep --file=ids", "wc --files0-from=ids", 'echo "x; t3 thread list', "tr a a <ids",
-                      "echo $(<ids)", "cat <<X\n$(t3 thread list)\nX", "cat <(t3 thread list)", "git log", "python3 list.py", "f() { t3 thread list; }; f",
-                      "python3 -c 'print(open(\"ids\").read())'", "python3 -c 'import os; os.system(\"t3 thread list\")'"):
-            for command in (f"{START}; {other}", f"false && {START} || {other}", f"{other}\n{START}", in_codex(f"{START}; {other}")):
-                with self.subTest(command):
-                    self.assertEqual(most_in(command), 0)
-
-    def test_an_argument_of_the_start_can_come_from_each_command_but_not_print_beside_it(self):
-        for inner, most in (("t3 thread list", 1), ("cat ids 2>/dev/null", 1), ("cat ids >&2", 0), ("cat ids 1>&2 | tail", 0), ("cat ids 2>&1", 1), ("cat ids | tee /dev/stderr", 0), ("cat ids > /dev/tty", 0)):
-            with self.subTest(inner):
-                self.assertEqual(most_in(f't3 thread start . "$({inner})"'), most)
+                        "cmd=(t3 thread start . hi)", "t3 thread start . 'hi", f"{START}; echo $(date", "bash start.sh"):
+            for given in (command, in_codex(command)):
+                with self.subTest(given):
+                    self.assertEqual(most_in(given), 0)
 
     def test_the_number_of_threads_that_a_command_can_start(self):
-        self.assertEqual([most_in(each) for each in (START, f"{START}; {START}", f"for each in a b; do {START}; done")], [1, 2, math.inf])
-        for command in (f"while true; do\n{START}; done", f"until {START}; do sleep 1; done", f"echo a b | xargs -n 1 {START}", f"for a in b; do bash -c '{START}'; done"):
-            self.assertEqual(most_in(command), math.inf, command)
+        for command, most in ((f"{START}; {START}", 2), (f"{START}; bash -c '{START} && {START}'", 3), (f"for each in a b; do {START}; done", math.inf),
+                              (f"while true; do\n{START}; done", math.inf), (f"until {START}; do sleep 1; done", math.inf),
+                              (f"echo a b | xargs -I {{}} {START} {{}}", math.inf), (f"for a in b; do bash -c '{START}'; done", math.inf)):
+            with self.subTest(command):
+                self.assertEqual(most_in(command), most)
 
     def test_a_word_of_a_loop_in_the_prompt_is_not_a_loop(self):
-        for prompt in ("'Look for the bug'", "'Wait until it works, while true'", "- <<'EOF'\nLook for the bug\nEOF", '"$(for a in b; do echo $a; done)"'):
+        for prompt in ("'Look for the bug'", "'Wait until it works, while true'", "- <<'EOF'\nfor the bug\nEOF", "Look for the bug"):
             for wait in ("", "--wait "):
                 with self.subTest(wait + prompt):
                     self.assertEqual(most_in(f"t3 thread start {wait}. {prompt}"), 1)
@@ -113,12 +91,14 @@ class Output(unittest.TestCase):
 
     def test_with_wait_only_the_first_id_counts_and_not_one_in_the_reply(self):
         for output in (f"Thread {A}\nDone. I launched {B}.", json.dumps({"threadId": A, "runId": "r", "status": "completed", "reply": f"I launched {B}."})):
-            with self.subTest(output):
-                self.assertEqual(self.ids(f"{START} --wait", output), {A})
-        self.assertEqual(self.ids(f"{START} --wait", f"I launched {B}."), set())
-        self.assertEqual(self.ids(f'wait=--wait; {START} "$wait"', f"Thread {A}\n{B}"), {A})
-        for command in (f'wait=--wait; {START} "$wait" | tail -n 1', f"w=wait; {START} --$w", f"{START} --wait | tail -n 1", f"{START} --wait; {START}", f"for each in a b; do {START} --wait; done"):
-            self.assertEqual(most_in(command), 0, command)
+            for command in (f"{START} --wait", f"cat brief.md | t3 thread start --wait . -", f"cd /work; {START} --wait=60 || true"):
+                with self.subTest(command + output):
+                    self.assertEqual(self.ids(command, output), {A})
+        self.assertEqual(self.ids(f"{START} 'Explain --wait'", f"{A} {B}"), {A, B})
+
+    def test_a_filter_after_wait_gives_no_id_because_the_first_one_can_come_from_the_reply(self):
+        for command in (f"{START} --wait | tail -n 1", in_codex(f"{START} --wait --json | jq -r .reply")):
+            self.assertEqual(self.ids(command, f"I launched {B}."), set())
 
 
 class Agents:

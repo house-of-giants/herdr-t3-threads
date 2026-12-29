@@ -74,23 +74,34 @@ def sessions_of(file, terminals, is_named):
         return {}
 
 
-def read(data, terminals, finder=None, detects=True):
-    """Give the document of reader.py, with an `agent` in each thread. A record of record.py comes before a found agent.
+def sessions_in(threads, terminals, detects):
+    """Give {agent: {address: [session ids]}}. Without `detects`, only for the agents that a thread names."""
+    named = {SAME.get(each["agent"], each["agent"]) for thread in threads
+             if (each := thread["record"] or thread["found"]) and each["session"]}
+    return {agent: sessions_of(file, [each for each in terminals if SAME.get(each["agent"], each["agent"]) == agent and each["pid"]], agent in named)
+            for agent, file in AGENTS.items() if detects or agent in named}
 
-    With `finder`, find the agents first. Without `detects`, use only the records.
-    """
+
+def read(data, terminals, finder=None, detects=True):
+    """Give the document of reader.py. With `finder`, find the agents of the threads. Without `detects`, forget the found ones."""
     data = os.path.expanduser(data or os.environ.get("T3CODE_HOME") or "~/.t3")
     document = reader.document(data, os.path.expanduser(reader.RECORDS), datetime.now(timezone.utc))
     threads = document.get("threads", [])
+    if finder and document["state"] == "ok":
+        finder.update(threads, sessions_in(threads, terminals, True))
     if not detects:
         for thread in threads:
             thread["found"] = None
-    named = {SAME.get(each["agent"], each["agent"]) for thread in threads
-             if (each := thread["record"] or thread["found"]) and each["session"]}
-    sessions = {agent: sessions_of(file, [each for each in terminals if SAME.get(each["agent"], each["agent"]) == agent and each["pid"]], agent in named)
-                for agent, file in AGENTS.items() if finder or agent in named}
-    if finder and document["state"] == "ok":
-        finder.update(threads, sessions)
+    return document
+
+
+def place(document, terminals):
+    """Give each thread its `agent`. A record of record.py comes before a found agent.
+
+    A read can be slow. Thus this looks again at the sessions, with the terminals of this moment.
+    """
+    threads = document.get("threads", [])
+    sessions = sessions_in(threads, terminals, False)
     known = {terminal["address"]: terminal for terminal in terminals}
     for thread in threads:
         given, found, _ = thread.pop("record"), thread.pop("found"), thread.pop("created")
@@ -101,7 +112,8 @@ def read(data, terminals, finder=None, detects=True):
 def main(argument):
     options = json.loads(argument)
     try:
-        print(json.dumps(read(options.get("data"), options.get("terminals") or [])))
+        terminals = options.get("terminals") or []
+        print(json.dumps(place(read(options.get("data"), terminals), terminals)))
     except ERRORS as error:
         print(f"{type(error).__name__}: {reader.clean(str(error))}", file=sys.stderr)
         return 1

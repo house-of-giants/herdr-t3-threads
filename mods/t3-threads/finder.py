@@ -2,9 +2,13 @@
 
 An agent started a thread if one call in its own log has all of these:
 
-  1. The command runs `t3 thread start`, and no other command that can print the id of a thread. See shell.py.
-  2. The result of the same call has the id of the thread.
+  1. The command runs `t3 thread start`. See shell.py.
+  2. The output of the same call has the id of the thread, and the command does not have it.
   3. T3 Code created the thread between the start and the end of the call.
+  4. Not more threads fit 2 and 3 than the call has starts.
+
+There is one limit. If a start fails, and the same call prints the id of a thread that somebody else created
+in that same time, this session gets the thread.
 
 Two sessions with such a call give no agent, now and after a new start. The logs have private text.
 This file keeps only the ids of threads, their times, and the name and the session of the agent. It has

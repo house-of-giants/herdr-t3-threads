@@ -401,21 +401,38 @@ class Detection(SidebarTest):
         second = self.claude("s1", "true", "")  # The log of the session is not important any more.
         self.until([second], self.parents)
 
-    def test_a_slow_read_does_not_put_the_row_below_the_agent_that_took_the_terminal(self):
-        agent = self.claude("s1")
+    def slow_read(self):
+        """Give a program with a read that is complete, but that takes 2.5 seconds more after the file `mark` is there."""
         mark = os.path.join(self.home, "slow")
         slow = ("import os, time; read = sidebar.threads.read; sidebar.threads.read = lambda *given, **more: "
                 f"(read(*given, **more), os.path.exists({mark!r}) and (os.rename({mark!r}, {mark + '-2'!r}), time.sleep(2.5)))[0]; ")
-        self.start_program(code=PROGRAM.replace("sys.exit(", f"sidebar.OLD = 30; {slow}sys.exit("))
+        return mark, PROGRAM.replace("sys.exit(", f"sidebar.OLD = 30; {slow}sys.exit(")
+
+    def never(self, seconds):
+        """No thread has a row in this time."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.assertEqual(self.parents(), [])
+            time.sleep(0.01)
+
+    def test_a_slow_read_does_not_put_the_row_below_the_agent_that_took_the_terminal(self):
+        agent, (mark, code) = self.claude("s1"), self.slow_read()
+        self.start_program(code=code)
         self.until([agent], self.parents)
         open(mark, "w").close()
         self.until(True, lambda: os.path.exists(mark + "-2"))
         self.core.live[agent].output += b"\x1b]7501;state=idle:app=codex\x1b\\"
         self.until([], self.parents, seconds=2)
-        end = time.monotonic() + 2.5
-        while time.monotonic() < end:
-            self.assertEqual(self.parents(), [])
-            time.sleep(0.01)
+        self.never(2.5)
+
+    def test_a_slow_read_does_not_put_the_row_below_the_next_session_of_the_same_agent(self):
+        agent, (mark, code) = self.claude("s1"), self.slow_read()
+        open(mark, "w").close()
+        self.start_program(code=code)
+        self.until(True, lambda: os.path.exists(mark + "-2"))
+        pid = self.core.live[agent].program.pid  # Claude Code does this after /clear.
+        self.write(f"sessions/{pid}.json", {"pid": pid, "sessionId": "s2", "updatedAt": (time.time() + 1) * 1000})
+        self.never(4)
 
     def test_a_strange_state_of_an_agent_or_of_herdr_changes_nothing_for_the_other_agents(self):
         good, bad = self.claude("s1"), self.claude("s2", "t3 thread list")

@@ -624,10 +624,10 @@ def failure_of(error):
 
 
 class Reads:
-    """Read T3 Code in a second thread, because a slow disk or a locked database must not keep old rows on the screen."""
+    """Read files in a second thread, because a slow disk or a locked database must not keep old rows on the screen."""
 
-    def __init__(self, data, finder):
-        self.data, self.finder, self.worker = data, finder, None
+    def __init__(self):
+        self.worker = None
 
     def wait(self, until, look):
         """Wait for the end of the read. A normal read is much faster than one second. During a slow one, call `look` each second."""
@@ -636,26 +636,26 @@ class Reads:
             if self.worker.is_alive():
                 look()
 
-    def read(self, terminals, until, look):
-        """Give the document of threads.py, or an error if it is not there at the time `until`."""
+    def do(self, read, until, look):
+        """Give the result of `read`, or an error if it is not there at the time `until`."""
         if self.worker:
             self.wait(until, look)  # The last read did not end in time.
         if not self.worker or not self.worker.is_alive():
             result = []
-            self.worker = threading.Thread(target=self.work, args=(terminals, result), daemon=True)
+            self.worker = threading.Thread(target=self.work, args=(read, result), daemon=True)
             self.worker.start()
             self.wait(until, look)
             if result:
-                self.worker, (document, error) = None, result[0]
+                self.worker, (answer, error) = None, result[0]
                 if error:
                     raise error
-                return document
+                return answer
         raise TimeoutError("the data of T3 Code gave no answer in time")
 
-    def work(self, terminals, result):
+    def work(self, read, result):
         try:
-            result.append((threads.read(self.data, terminals, self.finder, detects=bool(self.finder)), None))
-        except Exception as error:  # `read` raises it again in the main thread.
+            result.append((read(), None))
+        except Exception as error:  # `do` raises it again in the main thread.
             result.append((None, error))
 
 
@@ -670,7 +670,7 @@ def finder_for(options):
 
 def run(core, sidebar, status, options, folder, lock, finder):
     good = full = time.monotonic()  # The times of the last good read of T3 Code, and of the last time that no row was missing.
-    failure, reads = None, Reads(options.data, finder)  # `failure` is the reason why the last read or the last start had no answer.
+    failure, reads = None, Reads()  # `failure` is the reason why the last read or the last start had no answer.
 
     hint = ""  # What the last good read says about the threads without an agent.
 
@@ -708,14 +708,14 @@ def run(core, sidebar, status, options, folder, lock, finder):
         try:
             terminals = core.terminals()
             sidebar.notice_ends(terminals)
-            document = reads.read([described(each) for each in terminals.values()], core.until, look)
-            before, terminals = terminals, core.terminals()
+            before = [described(each) for each in terminals.values()]
+            document = reads.do(lambda: threads.read(options.data, before, finder, detects=bool(finder)), core.until, look)
+            # The read was about the agents before it. Another agent or another session can have a terminal now.
+            terminals = core.terminals()
             sidebar.notice_ends(terminals)
+            after = [described(each) for each in terminals.values()]
+            document = reads.do(lambda: threads.place(document, after), core.until, look)
             active, problem, good = document.get("threads", []), problem_of(document), time.monotonic()
-            for thread in active:
-                # The read was about the agents before it. If another one took the terminal, the next read knows more.
-                if agent_in(before.get(thread["agent"], {})) != agent_in(terminals.get(thread["agent"], {})):
-                    thread["agent"] = None
             if problem:
                 sidebar.clear()
             else:
