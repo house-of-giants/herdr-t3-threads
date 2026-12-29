@@ -139,7 +139,7 @@ Both read these files and write to none of them:
 - `userdata/statev2.sqlite` in the T3 Code data directory, in read-only mode. This gives thread titles, project names, statuses and times. Messages and login data are not read. While T3 Code is stopped, SQLite can create its two helper files, `-shm` and `-wal`, beside the database. T3 Code makes the same files when it runs.
 - `environment-id`, `server-runtime.json` and `desktop-host-scope` in the same directory. A link needs the first two, and the third one tells if you use the desktop app. The process number in the second file tells if T3 Code runs. After a crash another program can have this number, so the program also looks at the start time of that process. If the time does not show that it is T3 Code, it must have the database open.
 - The records in `~/.local/state/herdr-t3-threads`.
-- For Hermes only, `~/.hermes/terminal-sessions` and the links between sessions in `~/.hermes/state.db`. Hermes starts a new session id when it compresses a long conversation, and these links connect the two.
+- For Hermes only, `~/.hermes/terminal-sessions` and the links between sessions in `~/.hermes/state.db`. If you set `HERMES_HOME` for Hermes, set it also in the tab of `sidebar.py`. Hermes starts a new session id when it compresses a long conversation, and these links connect the two.
 
 `sidebar.py` keeps a lock and its pipes in one folder beside the records. If something removes this folder, the program ends. Nothing here sends telemetry or has controls that change a thread or an agent. The only network use is a click on a link, and the connection that Herdr has to your machines.
 

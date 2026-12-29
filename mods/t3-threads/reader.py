@@ -262,7 +262,8 @@ def has_open(pid, path):
     """Tell if a process has a file open. Without an answer from the system, it is no."""
     try:
         if os.path.exists(PROC):
-            return any(os.path.realpath(entry.path) == os.path.realpath(path) for entry in os.scandir(f"{PROC}/{pid}/fd"))
+            with os.scandir(f"{PROC}/{pid}/fd") as entries:
+                return any(os.path.realpath(entry.path) == os.path.realpath(path) for entry in entries)
         return f"p{pid}" in ask("lsof", "-a", "-p", str(pid), "-Fp", path).split()
     except OSError:
         return False

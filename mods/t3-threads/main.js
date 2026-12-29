@@ -91,6 +91,7 @@ export default class T3Threads extends View {
     try {
       this.document = await readThreads({ data: given.data, terminals: live }, given.machine);
       this.live = live;
+      this.check(); // An agent can end while the answer is on its way.
       this.readAt = Date.now();
       this.problem = null;
     } catch (error) {

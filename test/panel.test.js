@@ -90,6 +90,22 @@ test("a thread leaves an agent that is gone, also while the panel waits longer f
   assert.ok(find(panel.render(), "thread-a"));
 });
 
+test("a thread stays away from an agent that another agent replaced during a slow read", async () => {
+  const panel = await start(answer({ threads: [withAgent("t1")] }));
+  assert.ok(find(panel.render(), "group-t1"));
+  let answers;
+  herdr.wait = new Promise(done => { answers = done; });
+  for (const timer of herdr.timers) timer(cx);
+  while (herdr.execs.length < 2) await new Promise(setImmediate);
+  const program = { key: "codex", name: "Codex" };
+  Object.assign(herdr.terminals[0], { program });
+  Object.assign(herdr.agents[0], { program });
+  answers();
+  await settled();
+  assert.equal(find(panel.render(), "group-t1"), undefined);
+  assert.ok(find(panel.render(), "thread-a"));
+});
+
 test("with a machine in the settings, one program runs there and gets its terminals", async () => {
   herdr.settings = '{"machine": "box", "data": "/srv/t3"}';
   const panel = await start(answer({ threads: [withAgent("box/t1", "t1")] }));

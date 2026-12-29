@@ -562,7 +562,7 @@ def main():
     sidebar = Sidebar(core, address, folder.pipes)
     command = command_of(os.path.abspath(__file__), options.data or os.environ.get("T3CODE_HOME"), options.url,
                          os.path.expanduser("~"))
-    tab = Tab(reader.clean(command))
+    tab = Tab(" ".join(map(reader.clean, command.split(" "))))  # A name of a directory can have two spaces together.
     try:
         with Keys():
             wait_for_old_rows(core, tab, folder)

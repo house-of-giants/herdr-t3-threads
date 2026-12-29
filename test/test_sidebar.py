@@ -500,11 +500,13 @@ class Ends(SidebarTest):
         self.tab = self.core.run([sys.executable, "-c", fast], labels={"herdr.tab": "x"}).facts["address"]
         self.until(("Waiting for old rows", "idle"), self.title)
         self.assertEqual(sorted(self.rows()), ["a", "b"], "the old rows")
+        self.t3.thread("c", "running")  # It has no old row, but it waits also.
         end = time.monotonic() + 2.5
         while time.monotonic() < end:
-            self.rows()  # This fails if a thread has two rows.
+            rows = self.rows()  # This fails if a thread has two rows.
+            self.assertFalse("c" in rows and tab in [row[1] for row in rows.values()], "a new row came before the end of the old rows")
         self.assertNotIn(tab, self.core.live)
-        self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working")}, self.rows)
+        self.until({"a": ("a", self.agent, "working"), "b": ("b", self.tab, "working"), "c": ("c", self.tab, "working")}, self.rows)
         self.assertEqual(self.title(), ("T3 threads", "idle"))
 
     def test_a_row_that_started_without_an_answer_does_not_get_a_second_one(self):
@@ -643,14 +645,14 @@ class Start(SidebarTest):
 
     def test_the_command_in_the_tab_finds_the_same_data_from_another_shell(self):
         data = os.path.dirname(self.t3.state)
-        os.symlink(data, os.path.join(self.home, "my t3"))
+        os.symlink(data, os.path.join(self.home, "my  t3"))
         shell = "import os; os.chdir(os.environ['HOME']); "
-        for given, options in (("", ["--data", "my t3"]), ("os.environ['T3CODE_HOME'] = 'my t3'; ", [])):
+        for given, options in (("", ["--data", "my  t3"]), ("os.environ['T3CODE_HOME'] = 'my  t3'; ", [])):
             with self.subTest(options):
                 tab = self.core.run([sys.executable, "-c", shell + given + PROGRAM, *options], labels={"herdr.tab": "x"})
                 self.until(True, lambda: b"start it again" in tab.output)
                 command = tab.page().splitlines()[-1]
-                self.assertIn(" --data ~/'my t3'", command)
+                self.assertIn(" --data ~/'my  t3'", command)
                 self.core.kill(tab.facts["address"])
                 self.until(False, lambda: tab.facts["address"] in self.core.live)
 
