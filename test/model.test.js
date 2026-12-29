@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerOf, groupsOf, labelOf, linkOf, messageOf, problemOf, programsOf, sessionsNow, settingsOf, shownThreads, warningOf } from "../mods/t3-threads/model.js";
+import { answerOf, groupsOf, isDocument, isSessions, labelOf, linkOf, messageOf, problemOf, programsOf, sessionsNow, settingsOf, shownThreads, warningOf } from "../mods/t3-threads/model.js";
 
 const thread = (id, record, status = "working") => ({ id, status, record: record && { terminal: null, agent: null, session: null, written: 1000, ...record } });
 const terminal = (address, more) => ({ address, created_ms: 500, ...more });
@@ -153,9 +153,13 @@ test("a failed read shows its own problem and not the last answer without a list
 });
 
 test("the answer is the last line, and a different answer is not a problem of the connection", () => {
-  assert.deepEqual(answerOf('Welcome to box\n{"state": "ok"}\n'), { state: "ok" });
-  for (const text of ["", "Welcome to box"]) {
-    assert.throws(() => answerOf(text), error => problemOf(error, "box").title === "Cannot read T3 Code");
+  const answer = { state: "ok", threads: [] };
+  assert.deepEqual(answerOf(`Welcome to box\n${JSON.stringify(answer)}\n`, isDocument), answer);
+  assert.deepEqual(answerOf('{"state": "not_found", "data": "~/.t3"}', isDocument).data, "~/.t3");
+  assert.deepEqual(answerOf('{"t1": ["s1"]}', isSessions), { t1: ["s1"] });
+  for (const [text, isAnswer] of [["", isDocument], ["Welcome to box", isDocument], [`${JSON.stringify(answer)}\n{}`, isDocument],
+    ['{"state": "ok"}', isDocument], ["null", isDocument], ["null", isSessions], ['{"t1": "s1"}', isSessions]]) {
+    assert.throws(() => answerOf(text, isAnswer), error => problemOf(error, "box").title === "Cannot read T3 Code", text);
   }
 });
 

@@ -214,7 +214,7 @@ def is_running(server):
     if server is None:
         return False  # T3 removes the file when it stops.
     pid = server.get("pid")
-    if not isinstance(pid, int) or pid <= 0:
+    if type(pid) is not int or pid <= 0:
         return None
     try:
         os.kill(pid, 0)  # Signal 0 only asks if the process is there.
@@ -254,7 +254,7 @@ def document(data, records, now):
         threads.append({"id": thread_id, "title": " ".join(title.split()) or "Untitled", "project": project,
                         "status": status, "record": record_of(records, thread_id)})
     return {"state": "ok", "environment": environment, "origin": known.get("origin"),
-            "app": os.path.exists(os.path.join(state, "desktop-last-started-version")),
+            "app": os.path.exists(os.path.join(state, "desktop-host-scope")),
             "running": is_running(server), "threads": threads}
 
 

@@ -138,9 +138,18 @@ export function ageOf(ms) {
   return hours < 24 ? `${hours} h ago` : hours < 48 ? "1 day ago" : `${Math.floor(hours / 24)} days ago`;
 }
 
+/** Tell if a value is an answer of reader.py. */
+export const isDocument = value => value?.state === "ok" ? Array.isArray(value.threads) : ["not_found", "unsupported"].includes(value?.state);
+
+/** Tell if a value is an answer of `agents/<agent>.py`. */
+export const isSessions = value => value !== null && typeof value === "object" && Object.values(value).every(Array.isArray);
+
 /** Read the answer of a Python program. A login script on another machine can print lines before it. */
-export function answerOf(stdout) {
-  try { return JSON.parse(stdout.trim().split("\n").pop()); } catch { throw { stderr: "The answer of python3 is not complete." }; }
+export function answerOf(stdout, isAnswer) {
+  let answer;
+  try { answer = JSON.parse(stdout.trim().split("\n").pop()); } catch {}
+  if (answer === undefined || !isAnswer(answer)) throw { stderr: "The answer of python3 is not complete." };
+  return answer;
 }
 
 const lastLine = text => (text ?? "").trim().split("\n").pop().slice(0, 200);

@@ -25,13 +25,13 @@ The marks:
 | Stopped | 8px square with round corners | `dim` |
 | Unknown | "?" | `unknown` |
 
-The title of a thread that needs the person is `foreground` with medium weight. All other titles are `muted`. Below 210px, the status words go away, the chip shows "!", and the space gets at most 48px so that the tab name still shows.
+The title of a thread that needs the person is `foreground` with medium weight. All other titles are `muted`. Below 210px at a zoom of 1, the status words go away, the chip shows "!", and the space gets at most 48px so that the tab name still shows.
 
 When there is no list, the panel has a 13px title and a 12px `muted` text: T3 Code not found, no active threads, T3 Code version not supported, cannot reach the machine, Python 3 not found, cannot read T3 Code, or an error in the settings.
 
 ## How it behaves
 
-- The panel reads T3 Code when it starts and then every 5 seconds, only while the window is visible. It draws again only after a change.
+- Each open panel reads T3 Code when it starts and then every 5 seconds, only while the window is visible. It draws again only after a change.
 - A click on a thread opens it in T3 Code. A click on a group goes to the agent's pane. A click on the T3 group folds it. The chevron folds each group, and folds stay after a restart.
 - A folded group still shows its threads that need the person. These threads are also first in their group. Then the thread with the newest run comes first.
 - Hover gives a row the `hover` color and a tooltip with the full title, the project and the status.
@@ -45,7 +45,7 @@ When there is no list, the panel has a 13px title and a 12px `muted` text: T3 Co
 
 One mod, `t3-threads`, that docks with `"place": "right"`. It has no props. `mod.json` also has two command palette entries, `mod.open` for a dialog and `pane.split` for a pane.
 
-- `main.js` draws the panel and runs the programs. It uses `agents`, `terminals`, `spaces`, `theme`, `window`, `exec`, `readTextFile`, `appHome`, `notify`, `checking` and the command `pane.focus`.
+- `main.js` draws the panel and runs the programs. It uses `agents`, `terminals`, `spaces`, `theme`, `window`, `settings`, `exec`, `readTextFile`, `appHome`, `notify`, `checking` and the command `pane.focus`.
 - `model.js` has the settings, the matching, the links and the texts, without any Herdr call.
 - `reader.py` reads the T3 Code database in read-only mode and prints one JSON line.
 - `agents/hermes.py` finds the Hermes session of each terminal.
@@ -59,10 +59,12 @@ A group comes from a record file, `~/.local/state/herdr-t3-threads/<thread id>.j
 ## Watch out
 
 - Herdr does not dock a new mod in a layout that it ships. The person duplicates the layout first, or uses the command palette.
+- `on_size_change` gives pixels of the window. Divide them by `settings().zoom`.
 - `cx.open_url` accepts only http and https. A `t3code://threads/<environment>/<thread>` link needs `open` or `xdg-open`.
 - Thread ids can have `:` in them. Encode them in links and in file names.
 - The T3 Code tables can have gigabytes of payload. Use `indexed by`, so that a missing index is an error and not a slow scan. The expression in the query must be the same as the one in the index.
 - T3 Code keeps a cancelled run for a queued message that never started. It is not the newest run.
+- Only the desktop app writes `desktop-host-scope`. T3 Code 0.1.17 does not write `desktop-last-started-version`, but an update can leave an old one.
 - T3 Code deletes `server-runtime.json` when it stops. A missing file means that it is not running.
 - The address of a terminal can be `t3`. The key of the T3 group must be a different text.
 - A Hermes process can have its `--resume` option inside the source of `python3 -c`. Read the argument list there, and do not search the text, because a prompt can have the same words. The option also keeps its first value after `/new`, so the file in `~/.hermes/terminal-sessions` comes first.

@@ -97,12 +97,12 @@ Sessions work for Hermes Agent only. Other agents can use the terminal. To add s
 
 ## What it runs and reads
 
-While the window is visible, the mod runs `reader.py` every 5 seconds. If a Hermes terminal is open, it also runs `agents/hermes.py`. With `machine` set, Herdr runs both on that machine. The source goes there as an argument of `python3 -c`, so the mod copies no file to another machine.
+While the window is visible, the panel runs `reader.py` every 5 seconds. If you open the panel in more than one place, each one reads for itself, also in a tab behind another. If a Hermes terminal is open, it also runs `agents/hermes.py`. With `machine` set, Herdr runs both on that machine. The source goes there as an argument of `python3 -c`, so the mod copies no file to another machine.
 
 They read these files and write to none of them:
 
 - `userdata/statev2.sqlite` in the T3 Code data directory, in read-only mode. The mod reads thread titles, project names, statuses and times. It does not read messages or login data. While T3 Code is stopped, SQLite can create its two helper files, `-shm` and `-wal`, beside the database. T3 Code makes the same files when it runs.
-- `environment-id`, `server-runtime.json` and `desktop-last-started-version` in the same directory. A link needs the first two, and the third one tells if you use the desktop app.
+- `environment-id`, `server-runtime.json` and `desktop-host-scope` in the same directory. A link needs the first two, and the third one tells if you use the desktop app.
 - The records in `~/.local/state/herdr-t3-threads`.
 - For Hermes only, `~/.hermes/terminal-sessions` and the links between sessions in `~/.hermes/state.db`. Hermes starts a new session id when it compresses a long conversation, and these links connect the two.
 

@@ -51,7 +51,7 @@ class Record(ReaderTest):
     def test_a_wrong_command_writes_nothing_and_says_why(self):
         for arguments, env in ((["a"], {}), ([""], {"HC_TERMINAL_ID": "t7"}), (["not an id"], {"HC_TERMINAL_ID": "t7"}),
                                (["a", "--session", "s"], {}), (["a", "--agent", "hermes"], {}),
-                               (["a", "--terminal", ""], {"HC_TERMINAL_ID": "t7"}),
+                               (["a", "--terminal", ""], {"HC_TERMINAL_ID": "t7"}), (["a", "--terminal", " "], {}),
                                (["a", "--agent", "", "--session", ""], {"HC_TERMINAL_ID": "t7"}),
                                (["a", "--terminal", "t1", "--agent", "hermes", "--session", "s"], {})):
             result = self.record(*arguments, **env)

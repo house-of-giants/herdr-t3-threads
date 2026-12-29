@@ -32,32 +32,40 @@ family(id) as (select id from up union
 select id from family"""
 
 
+def latest_start(pid, stamp):
+    """Give the latest time at which a process can have started. `stamp` is the start that `ps` gives."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as file:
+            ticks = int(file.read().rpartition(")")[2].split()[19])
+        with open("/proc/uptime", encoding="utf-8") as file:
+            uptime = float(file.read().split()[0])
+        return time.time() - uptime + ticks / os.sysconf("SC_CLK_TCK")
+    except OSError:  # macOS has no /proc, and its `ps` gives full seconds.
+        return time.mktime(time.strptime(stamp, "%a %b %d %H:%M:%S %Y")) + 1
+
+
 def processes(pids):
-    """Give the terminal device and the start time of each process. `ps` is the same on Linux and macOS."""
-    command = ["ps", "-o", "pid=,tty=,etime=", "-p", ",".join(map(str, pids))]
+    """Give the terminal device and the latest start time of each process."""
+    command = ["ps", "-o", "pid=,tty=,lstart=", "-p", ",".join(map(str, pids))]
     found = {}
-    for line in subprocess.run(command, capture_output=True, text=True, timeout=5).stdout.splitlines():
-        pid, tty, elapsed = line.split()
-        days, _, clock = elapsed.rpartition("-")
-        seconds = int(days or 0) * 86400
-        for place, part in enumerate(reversed(clock.split(":"))):
-            seconds += int(part) * 60 ** place
-        found[int(pid)] = tty, time.time() - seconds
+    result = subprocess.run(command, capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"})
+    for line in result.stdout.splitlines():
+        pid, tty, stamp = line.split(None, 2)
+        found[int(pid)] = tty, latest_start(pid, stamp.strip())
     return found
 
 
 def breadcrumb(home, tty, started):
     """Give the session that Hermes last wrote for a terminal device, or None.
 
-    Hermes writes this file at each start, /new and /resume. An older file than the
-    process is from an earlier program on a device with the same name.
+    Hermes writes this file after each start, /new and /resume. A file that is older than
+    the process is from an earlier program on a device with the same name.
     """
     try:
         name = "tty-dev-" + tty.replace("/", "-")
         with open(os.path.join(home, "terminal-sessions", name), encoding="utf-8") as file:
             crumb = json.load(file)
-        # `ps` gives full seconds.
-        return crumb["session_id"] if crumb["ts"] >= started - 2 else None
+        return crumb["session_id"] if crumb["ts"] >= started else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
 

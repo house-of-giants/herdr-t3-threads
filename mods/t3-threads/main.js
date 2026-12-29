@@ -1,23 +1,23 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, appHome, checking, exec, notify, props, readTextFile, run, spaces, terminals, theme, window } from "herdr";
-import { AGENTS, OTHERS, STATUS, answerOf, groupsOf, labelOf, linkOf, messageOf, needsYou, problemOf, programsOf, sessionsNow, settingsOf, shownThreads, warningOf } from "./model.js";
+import { agents, appHome, checking, exec, notify, props, readTextFile, run, settings, spaces, terminals, theme, window } from "herdr";
+import { AGENTS, OTHERS, STATUS, answerOf, groupsOf, isDocument, isSessions, labelOf, linkOf, messageOf, needsYou, problemOf, programsOf, sessionsNow, settingsOf, shownThreads, warningOf } from "./model.js";
 
 const MOD = "mods/t3-threads";
 const POLL = 5000;
 const POLL_WITHOUT_PYTHON = 60000;
-const NARROW = 210; // Below this width, a row has no status word and names are shorter.
+const NARROW = 210; // Below this width at a zoom of 1, a row has no status word and names are shorter.
 
 const file = name => readTextFile(`${appHome()}/${MOD}/${name}`);
 
 /** Run one of the Python programs of this mod on the machine that has T3 Code. `-c` sends the
  *  source, so there is no copy of the program on that machine. `-I` keeps its folders out of it. */
-async function python(name, input, machine) {
+async function python(name, input, isAnswer, machine) {
   const source = await file(name);
   const result = await exec("python3", ["-I", "-c", source, JSON.stringify(input)], { on: machine, timeout: 20000 })
     .catch(error => { throw { error: String(error?.message ?? error) }; });
   if (result.code !== 0) throw result;
-  return answerOf(result.stdout);
+  return answerOf(result.stdout, isAnswer);
 }
 
 function folds() {
@@ -34,41 +34,45 @@ export default class T3Threads extends View {
     this.lookups = {}; // The last answer of each `agents/<agent>.py`, with its input.
     this.width = 280;
     this.reads = false;
+    this.drawn = null; // What the last draw showed.
     if (checking()) return;
     cx.timer.every(POLL, cx => {
       // Without Python, macOS can open an install dialog for each start of python3. Thus wait longer.
       const waits = this.problem?.kind === "python" && Date.now() - this.startedAt < POLL_WITHOUT_PYTHON;
-      if (window()?.visible && !waits) this.read(cx);
+      if (!window()?.visible) return;
+      if (this.reads || waits) this.update(cx); // A warning also shows while there is no new answer.
+      else this.read(cx);
     });
     this.read(cx);
   }
 
   read(cx) {
-    if (this.reads) return;
     this.reads = true;
     this.startedAt = Date.now();
     cx.spawn(async cx => {
-      const before = this.state();
       try { await this.readAll(); } finally { this.reads = false; }
-      // Each redraw of a mod draws the full window. Thus draw only a change.
-      if (this.state() !== before || this.warning()) cx.notify();
+      this.update(cx);
     });
   }
 
-  state() {
-    return JSON.stringify([this.document, this.problem, this.lookups, this.settings, this.settingsError]);
+  /** Draw only a change, because each redraw of a mod draws the full window. */
+  update(cx) {
+    const now = JSON.stringify([this.document, this.problem, this.lookups, this.settings, this.settingsError, this.warning()]);
+    if (now === this.drawn) return;
+    this.drawn = now;
+    cx.notify();
   }
 
   async readAll() {
-    const { settings, error } = await file("settings.json").then(settingsOf, () => ({ error: "Herdr cannot read the file." }));
+    const { settings: given, error } = await file("settings.json").then(settingsOf, () => ({ error: "Herdr cannot read the file." }));
     this.settingsError = error;
     if (error) return;
     // A list from the T3 Code of the old settings is not an old list. It is a wrong list.
-    if (JSON.stringify(settings) !== JSON.stringify(this.settings)) this.document = null;
-    this.settings = settings;
+    if (JSON.stringify(given) !== JSON.stringify(this.settings)) this.document = null;
+    this.settings = given;
     const [document, problem] = await Promise.all([
-      python("reader.py", { data: settings.data }, settings.machine)
-        .then(document => [document, null], error => [null, problemOf(error, settings.machine)]),
+      python("reader.py", { data: given.data }, isDocument, given.machine)
+        .then(document => [document, null], error => [null, problemOf(error, given.machine)]),
       ...AGENTS.map(agent => this.readSessions(agent)),
     ]).then(answers => answers[0]);
     this.problem = problem;
@@ -81,7 +85,7 @@ export default class T3Threads extends View {
   async readSessions(agent) {
     const programs = programsOf(agent, terminals(), this.settings.machine);
     try {
-      const sessions = Object.keys(programs).length ? await python(`agents/${agent}.py`, programs, this.settings.machine) : {};
+      const sessions = Object.keys(programs).length ? await python(`agents/${agent}.py`, programs, isSessions, this.settings.machine) : {};
       this.lookups[agent] = { programs, sessions };
     } catch {} // The last answer stays. Thus a thread does not move between groups after one failure.
   }
@@ -119,6 +123,10 @@ export default class T3Threads extends View {
     });
   }
 
+  isNarrow() {
+    return this.width / (settings()?.zoom || 1) < NARROW; // The width is in pixels of the window.
+  }
+
   mark(t, status) {
     const slot = h_flex().w(14).h(14).flex_none().items_center().justify_center();
     const icon = (name, size, color) => slot.child(svg(`${MOD}/${name}.svg`).size(size).text_color(color));
@@ -142,8 +150,8 @@ export default class T3Threads extends View {
       .child(div().flex_1().min_w(0).truncate().text_color(isUrgent ? t.foreground : t.muted)
         .when(isUrgent, el => el.font_medium()).child(thread.title))
       .when(isUrgent, el => el.child(h_flex().h(18).px(6).flex_none().items_center().rounded(5).bg(t.blocked.slice(0, 7) + "26")
-        .text_color(t.blocked).text_size(10.5).font_semibold().child(this.width < NARROW ? "!" : label)))
-      .when(!isUrgent && this.width >= NARROW, el => el.child(div().flex_none().ml(4).text_size(11).text_color(t.dim).child(label)));
+        .text_color(t.blocked).text_size(10.5).font_semibold().child(this.isNarrow() ? "!" : label)))
+      .when(!isUrgent && !this.isNarrow(), el => el.child(div().flex_none().ml(4).text_size(11).text_color(t.dim).child(label)));
   }
 
   group(t, group, isFolded) {
@@ -165,7 +173,7 @@ export default class T3Threads extends View {
         .when(Boolean(icon), el => el.child(agent.program.tint
           ? svg(icon).size(14).flex_none().text_color(t.foreground) : image(icon).size(14).flex_none()))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-          .child(div().min_w(0).max_w(!detail ? 200 : this.width < NARROW ? 48 : 112).truncate().child(space))
+          .child(div().min_w(0).max_w(!detail ? 200 : this.isNarrow() ? 48 : 112).truncate().child(space))
           .when(Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(String(threads.length))))
       .children(shownThreads(group, isFolded).map(thread => this.row(t, thread)));

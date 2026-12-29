@@ -85,6 +85,13 @@ class Status(ReaderTest):
         self.t3.request("grandchild", "approval_request")
         self.assertEqual(self.statuses(), {"top": "needs_you"})
 
+    def test_a_request_in_a_side_chat_or_a_workflow_step_goes_to_the_top_thread(self):
+        for kind in ("sideChat", "workflowStep"):
+            self.t3.thread(f"top of {kind}", "running")
+            self.t3.thread(kind, "running", parent=f"top of {kind}", lineage={kind: True})
+            self.t3.request(kind)
+        self.assertEqual(self.statuses(), {"top of sideChat": "needs_you", "top of workflowStep": "needs_you"})
+
     def test_a_request_in_a_fork_stays_in_the_fork(self):
         self.t3.thread("top", "completed")
         self.t3.thread("fork", "running", parent="top", relation="fork")
@@ -265,12 +272,15 @@ class Source(ReaderTest):
     def test_the_document_tells_how_to_open_a_thread_and_if_t3_runs(self):
         ended = subprocess.Popen(["true"])
         ended.wait()
-        for pid, is_running in ((os.getpid(), True), (ended.pid, False), (None, None)):
+        for pid, is_running in ((os.getpid(), True), (ended.pid, False), (None, None), (True, None)):
             self.t3.write("server-runtime.json", json.dumps({"pid": pid, "origin": "http://127.0.0.1:3773"}))
             document = self.read()
             self.assertEqual((document["environment"], document["origin"], document["app"], document["running"]),
                              ("env-1", "http://127.0.0.1:3773", False, is_running))
-        self.t3.write("desktop-last-started-version", "0.1.17")
+
+    def test_the_file_that_each_desktop_version_writes_tells_that_the_app_is_there(self):
+        """T3 Code 0.1.17 does not write desktop-last-started-version, but an update can leave an old one."""
+        self.t3.write("desktop-host-scope", "0" * 32)
         self.assertTrue(self.read()["app"])
 
 
