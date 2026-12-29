@@ -30,13 +30,14 @@ def quoted(text):
 
 def unit(command, environment):
     """Give the text of the unit file."""
-    program, *words = map(quoted, command)
+    # systemd takes no quote and no backslash in the path of a program, but the path of Python can have them.
+    words = [quoted(word).replace("$", "$$") for word in ("-c", 'exec "$@"', "sh", *command)]
     lines = [f"Environment={quoted(f'{name}={environment[name]}')}\n" for name in KEPT if environment.get(name)]
     return f"""[Unit]
 Description=T3 Code threads in the sidebar of Herdr
 
 [Service]
-ExecStart={' '.join([program, *(word.replace('$', '$$') for word in words)])}
+ExecStart=/bin/sh {' '.join(words)}
 {''.join(lines)}Restart=always
 RestartSec=5
 
@@ -56,6 +57,7 @@ def setup(command):
     if not shutil.which("systemctl"):
         sys.exit("This computer has no systemd, so nothing can start the program for you. Use `run` in place of `setup`,"
                  " and leave that terminal open.")
+    systemctl("list-units", NAME)  # Without a systemd that answers, this is an error, and there is no file to remove.
     path = unit_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as file:

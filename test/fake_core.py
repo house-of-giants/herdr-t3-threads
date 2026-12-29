@@ -80,7 +80,8 @@ class Core:
         self.refused = None  # The kind of the error for each new row.
         self.row_argv = None  # The program for each new row, in place of the one in the call.
         self.broken = None  # A function that tells if a call fails, from its method.
-        self.silent = False  # True if herdr-core takes calls but gives no answer.
+        self.silent = ()  # The methods that herdr-core takes but does not answer.
+        self.ignored = []  # The calls that got no answer.
         self.answered = 0  # The time of the last answer.
         self.connections = set()
         self.is_late = False  # The answer for a new row has no process number yet.
@@ -93,7 +94,8 @@ class Core:
                 core.connections.add(self.connection)
                 for line in self.rfile:
                     request = json.loads(line)
-                    if core.silent:
+                    if request["method"] in core.silent:
+                        core.ignored.append(request["method"])
                         continue
                     core.calls.append((request["method"], request["params"]))
                     try:

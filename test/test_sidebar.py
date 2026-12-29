@@ -461,12 +461,16 @@ class Moves(SidebarTest):
         self.addCleanup(own.clear)
         below, other = thread("Fix it", id="a", agent=agent), thread("Look at it", id="b")
         terminals = own.core.terminals
-        own.update([below, other], terminals(), title)
+        def update(active, terminals):
+            own.update(active, terminals, title)
+            own.add(active, terminals, title)
+
+        update([below, other], terminals())
         self.assertEqual({each: row[1] for each, row in self.rows().items()}, {"a": agent, "b": tab})
         # herdr-core removes an agent from the list a moment before the rows below it.
         own.core.terminals = lambda: {each: facts for each, facts in terminals().items() if each != agent}
-        own.update([below], terminals(), title)
-        own.update([{**below, "agent": None}], own.core.terminals(), title)
+        update([below], terminals())
+        update([{**below, "agent": None}], own.core.terminals())
         self.assertEqual({each: row[1] for each, row in self.rows().items()}, {"a": tab})
 
 
@@ -720,7 +724,7 @@ class Ownership(SidebarTest):
         self.assertEqual(shell.output, b"")
 
 
-class Background(SidebarTest):
+class BackgroundTest(SidebarTest):
     """The program has no tab. A tab is only for the threads without an agent."""
 
     def setUp(self):
@@ -730,6 +734,13 @@ class Background(SidebarTest):
         self.record("a", self.agent)
         self.t3.thread("b", "running")
 
+    def times(self, more="", **times):
+        """Give the code of the program with other times."""
+        times = "".join(f"sidebar.{name} = {value}; " for name, value in times.items())
+        return PROGRAM.replace("sys.exit(", f"{times}{more}sys.exit(")
+
+
+class Background(BackgroundTest):
     def test_a_thread_shows_below_its_agent_without_a_tab_of_this_program(self):
         self.start_program()
         self.until({"a": ("a", self.agent, "working")}, self.rows)
@@ -750,6 +761,7 @@ class Background(SidebarTest):
                 self.until(("T3 threads", "idle"), self.title)
                 page = self.core.live[tab].page()
                 self.assertEqual(page.splitlines()[:2], ["T3 threads", "2 active threads."])
+                self.assertRegex(self.said("status")[1], r"^T3 threads\n2 active threads.\n1 of them has no agent in Herdr, and shows below the tab.\nSince ")
                 self.reads()
                 self.core.kill(tab, number)
                 self.until(["a"], lambda: list(self.rows()))
@@ -824,11 +836,37 @@ class Background(SidebarTest):
         self.until(True, lambda: self.said("status")[1].startswith("T3 threads\n"))
         self.assertRegex(self.said("status")[1], r"\n\nThe last problem, [-0-9]+ [:0-9]+: T3 Code is not running\. ")
 
+    def test_the_rows_of_a_tab_go_away_with_it_also_while_t3_cannot_be_read(self):
+        self.start_program(code=self.times(OLD=30))
+        command = shlex.join([sys.executable, "-c", PROGRAM, "tab"])
+        tab = self.core.run(["sh", "-c", f"trap : INT; {command}; sleep 60"], labels={"herdr.tab": "z"})
+        self.started("a", "b")
+        self.t3.write("server-runtime.json", "{")
+        self.reads()
+        self.assertEqual(sorted(self.rows()), ["a", "b"])
+        tab.type(b"\x03")  # The terminal stays, and has a shell.
+        self.until(["a"], lambda: list(self.rows()))
+
+    def test_the_status_makes_no_folder(self):
+        self.assertEqual(self.said("status")[0], 1)
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_a_tab_that_herdr_does_not_list_gets_no_rows(self):
+        self.start()
+        self.until(["a", "b"], lambda: sorted(self.rows()))
+        del self.core.live[self.tab].facts["labels"]["herdr.tab"]  # The terminal still runs, but it has no tab.
+        self.until(["a"], lambda: list(self.rows()))
+        self.until(True, lambda: "run this in a new tab" in self.said("status")[1])
+
+
+class Limits(BackgroundTest):
+    """How long an old state can show. The times are far apart, because the computer can be busy."""
+
     def test_old_rows_go_away_at_the_limit_and_not_at_the_next_read(self):
-        """With these times, the reads are at 0.8 and 1.6 seconds, and the limit is at 1.2 seconds."""
-        slow = PROGRAM.replace("sidebar.OLD = 0.05, 0.05, 0.4", "sidebar.OLD, sidebar.ANSWER = 0.8, 0.05, 1.2, 0.3")
+        """The reads are at 1.0 and 2.0 seconds, and the limit is at 1.5 seconds."""
+        slow = self.times(POLL=1, OLD=1.5, ANSWER=0.9)
         def no_t3(): self.t3.write("server-runtime.json", "{")
-        def no_answer(): self.core.silent = True
+        def no_answer(): self.core.silent = ("terminal.list",)
         for name, change in (("T3 Code", no_t3), ("herdr-core", no_answer)):
             with self.subTest(name):
                 self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
@@ -841,11 +879,69 @@ class Background(SidebarTest):
                 good = last()
                 change()
                 self.until({}, self.rows)
-                self.assertGreater(time.monotonic() - good, 1.0)
-                self.assertLess(time.monotonic() - good, 1.4)
-                self.core.silent = False
+                self.assertGreater(time.monotonic() - good, 1.2)
+                self.assertLess(time.monotonic() - good, 1.9)
+                self.core.silent = ()
                 self.program.kill()
                 self.program.wait(5)
+
+    def test_a_read_that_waits_does_not_keep_old_rows(self):
+        """The limit is at 1.6 seconds or a moment earlier. The slow read would end after 4 seconds.
+
+        It starts before the limit. With 1 second between two reads, it starts at the limit.
+        """
+        mark = os.path.join(self.home, "slow")
+        slow = ("import os, time; read = sidebar.threads.read; "
+                f"sidebar.threads.read = lambda *given: (os.path.exists({mark!r}) and time.sleep(4)) or read(*given); ")
+        def damage_t3(): self.t3.write("server-runtime.json", "{")
+        def silence_core(): self.core.silent = ("terminal.list",)
+        def silence_t3(): open(mark, "w").close()
+        for name, second, poll in (("herdr-core", silence_core, 0.5), ("T3 Code", silence_t3, 0.5), ("herdr-core", silence_core, 1)):
+            with self.subTest(name, poll=poll):
+                self.start_program(code=self.times(slow, POLL=poll, OLD=1.6, ANSWER=4))
+                self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
+                self.reads(2)
+                begin = time.monotonic()
+                damage_t3()
+                self.reads(1)  # This read fails at once.
+                time.sleep(0.1)
+                second()
+                self.until({}, self.rows)
+                self.assertGreater(time.monotonic() - begin, 1.5 - poll)
+                self.assertLess(time.monotonic() - begin, 2.5)
+                self.program.kill()
+                self.program.wait(5)
+                self.core.silent = ()
+                if os.path.exists(mark):
+                    os.unlink(mark)
+                self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
+
+    def test_new_rows_without_an_answer_do_not_keep_an_old_row(self):
+        self.start_program(code=self.times(POLL=0.2, OLD=30, ANSWER=0.4))
+        self.started("a")
+        self.core.silent = ("terminal.run",)
+        for number in range(8):  # Together, these wait for 3.2 seconds.
+            self.t3.thread(f"new{number}", "running")
+            self.record(f"new{number}", self.agent)
+        self.until(True, lambda: "terminal.run" in self.core.ignored)
+        os.unlink(os.path.join(self.t3.state, "server-runtime.json"))
+        self.until({}, self.rows, seconds=2.2)
+
+    def test_new_rows_that_never_get_an_answer_are_a_problem(self):
+        self.core.silent = ("terminal.run",)
+        self.start_program(code=self.times(ANSWER=0.1))
+        self.until(True, lambda: self.said("status")[1].startswith("No answer from Herdr\n"))
+
+    def test_a_missing_row_is_a_problem_at_the_limit_and_not_at_the_next_read(self):
+        """The reads are at 0, 1.6 and 3.2 seconds, and the limit is at 2 seconds."""
+        self.core.refused = "spawn_failed"
+        self.start_program(code=self.times(POLL=1.6, OLD=2))
+        now = lambda: sidebar.saved_status(self.folder).get("now", {})
+        self.until("T3 threads", lambda: now().get("title"))
+        begin = now()["since"]
+        self.until("A thread has no row", lambda: now().get("title"))
+        self.assertGreater(now()["since"] - begin, 1.7)
+        self.assertLess(now()["since"] - begin, 2.8)
 
 
 class Service(SidebarTest):
@@ -879,13 +975,14 @@ echo "$*" >> {shlex.quote(self.calls)}
         plain = lambda text, mark: re.sub(f"{re.escape(mark)}(.?)", lambda found: mark if found[1] == mark else "", text)
         words = lambda text: [plain(word, "%") for word in shlex.split(text)]
         command = [plain(word, "$") for word in words(next(value for name, _, value in lines if name == "ExecStart"))]
+        self.assertNotRegex(command[0], r"""['"\\]""", "systemd refuses such a path of a program")
         env = dict(words(value)[0].split("=", 1) for name, _, value in lines if name == "Environment")
         self.program = self.end_later(subprocess.Popen(
             command, env={"PATH": os.environ["PATH"], "HOME": self.home, **env}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True))
         return command, env
 
     def test_setup_makes_a_service_that_needs_nothing_from_the_person(self):
-        data = os.path.join(self.home, "my  $t3 100% \"x\"")
+        data = os.path.join(self.home, "my  $t3 100% \"x\" 'y' \\z")
         os.symlink(os.path.dirname(self.t3.state), data)
         for given, more in ((["--data", data], {}), ([], {"T3CODE_HOME": data})):
             with self.subTest(given):
@@ -894,17 +991,44 @@ echo "$*" >> {shlex.quote(self.calls)}
                 self.assertIn(f"Wrote {self.unit}\n", said)
                 with open(self.calls, encoding="utf-8") as file:
                     self.assertEqual(file.read().splitlines(), [
-                        "--user daemon-reload", "--user enable herdr-t3-threads.service", "--user restart herdr-t3-threads.service"])
+                        "--user list-units herdr-t3-threads.service", "--user daemon-reload", "--user enable herdr-t3-threads.service", "--user restart herdr-t3-threads.service"])
                 os.unlink(self.calls)
                 self.assertEqual(code, 1, "the false systemd started nothing, and the command says so")
                 self.assertIn("The program does not run", said)
                 command, env = self.service()
-                self.assertEqual(command, [sys.executable, os.path.join(MOD, "sidebar.py"), "run", "--data", data, "--url", url])
+                self.assertEqual(command[-7:], [sys.executable, os.path.join(MOD, "sidebar.py"), "run", "--data", data, "--url", url])
                 self.assertEqual(env, {"HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.core.path, "HERMES_HOME": "/a  $b 100% c"})
                 self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
                 self.assertIn(b"\x1b]8;;https://t3.example.com/a%20b$c/env-1/a\x1b\\", self.row("a").output)
                 self.program.kill()
                 self.until({}, self.rows)
+
+    def test_the_service_runs_a_python_with_each_path(self):
+        python = os.path.join(self.home, "my  $py 100% \"x\" 'y' \\z")
+        os.symlink(sys.executable, python)
+        code = PROGRAM.replace("sys.exit(", f"sys.executable = {python!r}; sidebar.WAIT = 0.1; sys.exit(")
+        self.said("setup", code=code, PATH=f"{self.units}:{os.environ['PATH']}", XDG_CONFIG_HOME=os.path.join(self.home, "config"))
+        self.service()
+        self.until("working", lambda: self.rows().get("a", (None,) * 3)[2])
+        shown = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(self.program.pid)], capture_output=True, text=True).stdout
+        self.assertTrue(shown.startswith(python + " "), "systemd must send its signals to the program itself and not to a shell")
+
+    def test_a_second_setup_waits_for_the_status_of_the_new_program(self):
+        os.makedirs(self.folder)
+        def save(title, since):
+            with open(os.path.join(self.folder, "status.json"), "w", encoding="utf-8") as file:
+                json.dump({"now": {"state": "idle", "title": title, "text": "", "since": since}}, file)
+        save("Old status", time.time() - 60)
+        with open(os.path.join(self.folder, "lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock.write("process 1")
+            lock.flush()
+            setup = self.command("setup", PATH=f"{self.units}:{os.environ['PATH']}", XDG_CONFIG_HOME=os.path.join(self.home, "config"))
+            self.until(True, lambda: os.path.exists(self.calls))
+            time.sleep(0.4)
+            save("New status", time.time())
+            said = setup.communicate(timeout=10)[0]
+        self.assertEqual(("Old status" in said, "New status" in said), (False, True))
 
     def test_a_second_setup_replaces_the_first(self):
         self.tool("setup", "--url", "https://old.example.com")
@@ -934,7 +1058,8 @@ echo "$*" >> {shlex.quote(self.calls)}
         with open(self.calls + ".fail", "w", encoding="utf-8"):
             pass
         code, said = self.tool("setup")
-        self.assertEqual((code, "daemon-reload` failed: no bus" in said, "Traceback" in said), (1, True, False))
+        self.assertEqual((code, "` failed: no bus" in said, "Traceback" in said), (1, True, False))
+        self.assertFalse(os.path.exists(self.unit), "`remove` could not remove it, because systemd does not answer")
 
     def test_a_computer_without_systemd_gets_no_file(self):
         code, said = self.tool("setup", PATH=os.path.join(self.home, "empty"))
@@ -958,9 +1083,12 @@ class Start(SidebarTest):
             sidebar.__file__ = path
             self.assertEqual(sidebar.command_of("tab"), command)
 
-    def test_the_tab_needs_a_terminal_of_herdr(self):
+    def test_the_tab_needs_a_tab_of_herdr(self):
         code, said = self.said("tab")
         self.assertEqual((code, "in a tab of Herdr" in said), (1, True))
+        hidden = self.core.run([sys.executable, "-c", PROGRAM, "tab"])
+        self.assertEqual(hidden.program.wait(5), 1)
+        self.until(True, lambda: b"not in a tab of Herdr" in hidden.output)
 
     def test_an_address_that_is_not_a_web_address_is_an_error(self):
         for address in ("t3.example.com", "https://t3.example.com/?a=1", "https://t3.example.com/#a", "https://a\x1b]0;x"):

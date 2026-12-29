@@ -42,7 +42,7 @@ The tab becomes the agent "T3 threads", and these threads show below it after a 
 
 ### Without systemd
 
-On a Mac, or on a Linux machine without systemd, nothing starts the program for you. Run this in a terminal, and leave it open:
+On a Mac, or on a Linux machine without systemd, nothing starts the program for you. Run this in a tab of Herdr, and leave the tab open:
 
 ```sh
 python3 ~/herdr-t3-threads/mods/t3-threads/sidebar.py run

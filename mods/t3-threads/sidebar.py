@@ -35,6 +35,7 @@ import socket
 import sys
 import tempfile
 import termios
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -46,7 +47,7 @@ import threads
 
 POLL = 5  # Seconds between two reads.
 OLD = 12  # Seconds after which the last good answer is too old to show.
-ANSWER = 3  # Seconds to wait for an answer of herdr-core. A read that fails must end before the rows are too old.
+ANSWER = 3  # Seconds to wait for an answer of herdr-core.
 WAIT = 5  # Seconds that `setup` waits for the first read.
 LOOK = 1  # Seconds between two looks of the tab at the status.
 ENDING = 1  # Seconds to wait for the end of a row. herdr-core needs half a second if a program ignores its signal.
@@ -82,16 +83,21 @@ class Core:
 
     def __init__(self, path):
         self.path = path
-        self.stream = None
+        self.connection = self.stream = None
+        self.until = float("inf")  # The time when each call must have its answer, because the rows are too old then.
 
     def call(self, method, **params):
         """Make one call. An error of the connection is an OSError, and the next call connects again."""
+        left = min(ANSWER, self.until - time.monotonic())
         try:
+            if left <= 0:
+                raise TimeoutError("timed out")
             if not self.stream:
-                with socket.socket(socket.AF_UNIX) as connection:
-                    connection.settimeout(ANSWER)
-                    connection.connect(self.path)
-                    self.stream = connection.makefile("rwb")
+                self.connection = socket.socket(socket.AF_UNIX)
+                self.connection.settimeout(left)
+                self.connection.connect(self.path)
+                self.stream = self.connection.makefile("rwb")
+            self.connection.settimeout(left)
             request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
             self.stream.write(json.dumps(request).encode() + b"\n")
             self.stream.flush()
@@ -100,11 +106,23 @@ class Core:
                 raise ConnectionError("herdr-core closed the connection")
             answer = json.loads(line)
         except (OSError, ValueError) as error:
-            self.stream = None
+            self.close()
             raise ConnectionError(f"no answer from herdr-core: {error}") from error
         if "error" in answer:
             raise CoreError(answer["error"])
         return answer["result"]
+
+    def close(self):
+        """Close the connection. An answer that comes late must not be the answer of the next call."""
+        if self.connection:
+            self.connection.setblocking(False)
+            self.connection.close()
+        try:
+            if self.stream:
+                self.stream.close()
+        except OSError:
+            pass  # A part of a request did not go out.
+        self.connection = self.stream = None
 
     def terminals(self):
         """Give the live terminals of this machine as {address: terminal}. On another machine, it is `machine/t7`."""
@@ -318,8 +336,16 @@ class Sidebar:
         return thread["agent"] or self.tab
 
     def clear(self):
+        self.missing = None
         for thread_id in list(self.rows):
             self.end(thread_id)
+
+    def leave_tab(self):
+        """End the rows below the tab, because its program ended. The terminal of the tab can stay, with a shell."""
+        for thread_id, row in list(self.rows.items()):
+            if row.parent == self.tab:
+                self.end(thread_id)
+        self.tab = None
 
     def wait(self, seconds):
         """Wait for the next read. In this time, send the rest of each text that a pipe did not take completely.
@@ -361,28 +387,38 @@ class Sidebar:
             self.notice_ends(self.core.terminals())
 
     def update(self, active, terminals, show):
-        """Make the rows the same as the active threads. `show` gives the text of a thread."""
+        """Change and end the rows that are there. `show` gives the text of a thread. This makes no call to herdr-core."""
         listed = {thread["id"]: thread for thread in active}
         self.closed = {each: version for each, version in self.closed.items()
                        if each in listed and version_of(listed[each]) == version}
         self.names = {each: name for each, name in self.names.items() if each in listed}
         for thread_id, row in list(self.rows.items()):
             thread = listed.get(thread_id)
-            if not thread or self.parent_of(thread) != row.parent:
+            if thread and self.parent_of(thread) == row.parent:
+                self.fill(row, thread, terminals, show)
+            else:
                 self.end(thread_id)  # herdr-core cannot give a terminal another parent.
-        terminals = self.wait_for_ends(terminals)
+
+    def fill(self, row, thread, terminals, show):
+        row.version, row.agent = version_of(thread), agent_in(terminals.get(row.parent, {}))
+        row.show(STATES.get(thread["status"], "idle"), show(thread))
+
+    def add(self, active, terminals, show):
+        """Start the rows that are not there."""
         self.missing = None
+        terminals = self.wait_for_ends(terminals)
         for thread in active:
-            if thread["id"] in self.closed or not self.parent_of(thread):
-                continue
-            row = self.rows.get(thread["id"]) or self.start(thread, terminals)
-            if row:
-                row.version, row.agent = version_of(thread), agent_in(terminals.get(row.parent, {}))
-                row.show(STATES.get(thread["status"], "idle"), show(thread))
+            if thread["id"] not in self.rows and thread["id"] not in self.closed and self.parent_of(thread):
+                row = self.start(thread, terminals)
+                if row:
+                    self.fill(row, thread, terminals, show)
         self.wait_for_starts()
 
     def start(self, thread, terminals):
-        """Start the row of a thread. If that is not possible now, give None and keep the reason."""
+        """Start the row of a thread. If herdr-core refuses it, give None and keep the reason.
+
+        Without an answer, this is an error. The next rows would then only wait for the same time.
+        """
         parent = terminals.get(self.parent_of(thread))
         if thread["id"] in map(thread_of, terminals.values()) or not parent:
             # A second row for the same thread is worse than no row until the next read.
@@ -395,9 +431,12 @@ class Sidebar:
         for _ in range(TRIES):
             try:
                 own = self.core.start(name, parent["address"], (row.pipe.path, self.focus.path), thread["id"])
-            except (CoreError, OSError) as error:
+            except OSError:
+                row.pipe.close()
+                raise
+            except CoreError as error:
                 reason = reader.clean(str(error))
-                if getattr(error, "kind", None) != "name_taken":
+                if error.kind != "name_taken":
                     break
                 taken.add(name)  # Another program has it.
                 name = name_of(thread, taken)
@@ -430,18 +469,21 @@ def summary_of(active):
 
 
 def hint_of(active, tab):
-    """Say how to see the threads that have no row, because no agent in Herdr started them and there is no tab."""
-    count = 0 if tab else sum(not thread["agent"] for thread in active)
+    """Say how many threads have no agent in Herdr, and how to see them if there is no tab."""
+    count = sum(not thread["agent"] for thread in active)
     if not count:
         return ""
-    return (f"{count} of them {'has' if count == 1 else 'have'} no agent in Herdr."
-            f" To see {'it' if count == 1 else 'them'}, run this in a new tab of Herdr: {command_of('tab')}")
+    has, show, it = ("has", "shows", "it") if count == 1 else ("have", "show", "them")
+    if tab:
+        return f"{count} of them {has} no agent in Herdr, and {show} below the tab."
+    return f"{count} of them {has} no agent in Herdr. To see {it}, run this in a new tab of Herdr: {command_of('tab')}"
 
 
 class Lock:
     """A file that only one program can have. The system removes the lock when that program ends, also after `kill -9`."""
 
     def __init__(self, path, owner, taken):
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         self.file = open(path, "a+", encoding="utf-8")
         for _ in range(20):
             try:
@@ -481,9 +523,7 @@ def owner_of(path):
 def folder_here():
     """Give the folder of this Herdr session. It has the two locks, the status and the pipes."""
     session = urllib.parse.quote(os.environ.get("HC_SESSION") or "default", safe="")
-    path = os.path.join(os.path.expanduser(reader.RECORDS), "sidebar-" + session)
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    return path
+    return os.path.join(os.path.expanduser(reader.RECORDS), "sidebar-" + session)
 
 
 def saved_status(folder):
@@ -561,43 +601,90 @@ def failure_of(error):
     return "error", "Cannot read T3 Code", f"{type(error).__name__}: {reader.clean(str(error))}"
 
 
-def run(core, sidebar, status, options, folder, lock):
-    good = full = time.monotonic()  # The times of the last good read, and of the last update without a missing row.
-    failure = None  # Why the last read failed.
+class Reads:
+    """Read T3 Code in a second thread, because a slow disk or a locked database must not keep old rows on the screen."""
 
-    def end_old_rows():
-        if failure and time.monotonic() - good >= OLD:
+    def __init__(self, data):
+        self.data, self.worker = data, None
+
+    def read(self, terminals, until):
+        """Give the document of threads.py, or an error if it is not there at the time `until`."""
+        if self.worker:
+            self.worker.join(max(0, until - time.monotonic()))  # The last read did not end in time.
+        if not self.worker or not self.worker.is_alive():
+            result = []
+            self.worker = threading.Thread(target=self.work, args=(terminals, result), daemon=True)
+            self.worker.start()
+            self.worker.join(max(0, until - time.monotonic()))
+            if result:
+                self.worker, (document, error) = None, result[0]
+                if error:
+                    raise error
+                return document
+        raise TimeoutError("the data of T3 Code gave no answer in time")
+
+    def work(self, terminals, result):
+        try:
+            result.append((threads.read(self.data, terminals), None))
+        except Exception as error:  # `read` raises it again in the main thread.
+            result.append((None, error))
+
+
+def run(core, sidebar, status, options, folder, lock):
+    good = full = time.monotonic()  # The times of the last good read of T3 Code, and of the last time that no row was missing.
+    failure, reads = None, Reads(options.data)  # `failure` is the reason why the last read or the last start had no answer.
+
+    def left():
+        """Give the seconds until the next of the two limits. The program must not wait longer for something else."""
+        now = time.monotonic()
+        return min([OLD, *(each + OLD - now for each in (good, full) if each + OLD > now)])
+
+    def show_problem():
+        """If a limit is over, end the old rows and say why. Tell if there is such a problem."""
+        nonlocal full
+        now = time.monotonic()
+        if failure and now - good >= OLD:
             sidebar.clear()
+            full = now
             status.show(*failure)
+        elif (failure or sidebar.missing) and now - full >= OLD:
+            status.show(*(failure or ("error", "A thread has no row", f"Herdr cannot show each active thread: {sidebar.missing}.")))
+        else:
+            return False
+        return True
 
     while True:
         lock.check()
-        end_old_rows()  # Do this before the next read, because a read can take some seconds.
-        terminals = {}
+        tab = owner_of(os.path.join(folder, "tab"))
+        if sidebar.tab != tab:
+            sidebar.leave_tab()  # This must not wait for a good read.
+        show_problem()
+        terminals, core.until = {}, time.monotonic() + left()
         try:
             terminals = core.terminals()
             sidebar.notice_ends(terminals)
-            document = threads.read(options.data, [described(each) for each in terminals.values()])
-            problem = problem_of(document)
+            document = reads.read([described(each) for each in terminals.values()], core.until)
+            active, problem, good = document.get("threads", []), problem_of(document), time.monotonic()
             if problem:
                 sidebar.clear()
             else:
-                now, tab = datetime.now(timezone.utc), owner_of(os.path.join(folder, "tab"))
+                now = datetime.now(timezone.utc)
+                show = lambda thread: preview(thread, document, options.url, now)
                 sidebar.tab = tab if tab in terminals and described(terminals[tab])["listed"] else None
-                sidebar.update(document["threads"], terminals, lambda thread: preview(thread, document, options.url, now))
+                sidebar.update(active, terminals, show)
+                core.until = time.monotonic() + left()
+                sidebar.add(active, terminals, show)
         except (CoreError, *threads.ERRORS) as error:
             failure = failure_of(error)
             sidebar.end_uncertain(terminals)
-            end_old_rows()
+            show_problem()
         else:
-            good, failure = time.monotonic(), None
-            if problem or not sidebar.missing:
-                full = good
-            if good - full > OLD:
-                problem = "error", "A thread has no row", f"Herdr cannot show each active thread: {sidebar.missing}."
-            status.show(*(problem or ("idle", "T3 threads", summary_of(document["threads"]), hint_of(document["threads"], sidebar.tab))))
-        left = good + OLD - time.monotonic()
-        sidebar.wait(min(POLL, left) if left > 0 else POLL)
+            failure = None
+            if not sidebar.missing:
+                full = time.monotonic()
+            if not show_problem():
+                status.show(*(problem or ("idle", "T3 threads", summary_of(active), hint_of(active, sidebar.tab))))
+        sidebar.wait(min(POLL, left()))
 
 
 def serve(options, folder):
@@ -648,6 +735,12 @@ def show_tab(folder):
     address, state, shown = os.environ.get("HC_TERMINAL_ID"), None, None
     if not address:
         sys.exit("Run this command in a tab of Herdr, on the machine that has T3 Code.")
+    try:
+        own = Core(service.socket_of_core()).terminals().get(address)
+    except (CoreError, OSError):
+        own = None  # The program says what is wrong with herdr-core.
+    if own and not own["labels"].get("herdr.tab"):
+        sys.exit("This terminal is not in a tab of Herdr. Open a new tab, and run the command there.")
     path = os.path.join(folder, "tab")
     lock = Lock(path, address, f"The T3 threads already have a tab. It is terminal {owner_of(path)}.")
     try:
@@ -690,9 +783,14 @@ def print_status(folder):
 def setup(options, folder):
     data = options.data or os.environ.get("T3CODE_HOME")
     given = [*(["--data", os.path.abspath(os.path.expanduser(data))] if data else []), *(["--url", options.url] if options.url else [])]
+    begin = time.time()
     service.setup([sys.executable, os.path.abspath(__file__), "run", *given])
     end = time.monotonic() + WAIT
-    while current(folder)[0]["title"] in ("Starting", "The program does not run") and time.monotonic() < end:
+    while time.monotonic() < end:
+        now, _ = current(folder)
+        # A program from before this set-up can leave an old status for a moment.
+        if now["title"] not in ("Starting", "The program does not run") and now.get("since", begin) >= begin:
+            break
         time.sleep(0.1)
     print(f"The program starts now and after each login. To stop and remove it: {command_of('remove')}\n")
     return print_status(folder)

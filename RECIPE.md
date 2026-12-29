@@ -52,7 +52,7 @@ In the sidebar:
 - One command, `setup`, makes a service of systemd. The program then starts after each login, and needs no tab. If herdr-core is not there, it waits.
 - The program reads T3 Code every 5 seconds. It sends a row only a change.
 - The command `status` says what the program does now, and its last problem.
-- The optional tab shows the same text. Closing it removes only the rows below it.
+- The optional tab shows what the program does now, without the last problem. Closing it removes only the rows below it.
 - When its agent closes, a thread moves below the optional tab, or has no row if there is no tab. It moves back when the agent resumes in another tab.
 - Ctrl+C in a preview closes the row. The row stays away until the status or the time of its thread changes, or until the thread has a new question.
 - If a row ends before herdr-core has its first state, that is a failed start and not a closed row. The program tries again at the next read.
