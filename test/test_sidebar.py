@@ -401,10 +401,18 @@ class Detection(SidebarTest):
         second = self.claude("s1", "true", "")  # The log of the session is not important any more.
         self.until([second], self.parents)
 
-    def slow_read(self):
-        """Give a program with a read that is complete, but that takes 2.5 seconds more after the file `mark` is there."""
+    def test_a_list_after_the_start_also_prints_old_threads_that_the_program_hides(self):
+        old = {f"mcp:2222222{number}-aaaa-4aaa-8aaa-aaaaaaaaaaaa": more for number, more in enumerate(({"archived": at(-50)}, {"settledOverride": "settled"}, {"deleted": at(-50)}))}
+        for thread_id, more in old.items():
+            self.t3.thread(thread_id, "completed", minute=-60, **more)
+        agent = self.claude("s1", "t3 thread start . hi; t3 thread list", "\n".join([self.THREAD, self.THREAD, *old]))
+        self.start_program()
+        self.until([agent], self.parents)
+
+    def slow_read(self, part="read"):
+        """Give a program with a read that is complete, but that takes 2.5 seconds more after the file `mark` is there. `part` is a function of threads.py."""
         mark = os.path.join(self.home, "slow")
-        slow = ("import os, time; read = sidebar.threads.read; sidebar.threads.read = lambda *given, **more: "
+        slow = (f"import os, time; read = sidebar.threads.{part}; sidebar.threads.{part} = lambda *given, **more: "
                 f"(read(*given, **more), os.path.exists({mark!r}) and (os.rename({mark!r}, {mark + '-2'!r}), time.sleep(2.5)))[0]; ")
         return mark, PROGRAM.replace("sys.exit(", f"sidebar.OLD = 30; {slow}sys.exit(")
 
@@ -416,14 +424,19 @@ class Detection(SidebarTest):
             time.sleep(0.01)
 
     def test_a_slow_read_does_not_put_the_row_below_the_agent_that_took_the_terminal(self):
-        agent, (mark, code) = self.claude("s1"), self.slow_read()
-        self.start_program(code=code)
-        self.until([agent], self.parents)
-        open(mark, "w").close()
-        self.until(True, lambda: os.path.exists(mark + "-2"))
-        self.core.live[agent].output += b"\x1b]7501;state=idle:app=codex\x1b\\"
-        self.until([], self.parents, seconds=2)
-        self.never(2.5)
+        for part in ("read", "place"):  # Both read files of the agents.
+            with self.subTest(part):
+                agent, (mark, code) = self.claude("s1"), self.slow_read(part)
+                self.start_program(code=code)
+                self.until([agent], self.parents)
+                open(mark, "w").close()
+                self.until(True, lambda: os.path.exists(mark + "-2"))
+                self.core.live[agent].output += b"\x1b]7501;state=idle:app=codex\x1b\\"
+                self.until([], self.parents, seconds=2)
+                self.never(2.5)
+                self.program.terminate()
+                self.program.wait()
+                os.unlink(mark + "-2")
 
     def test_a_slow_read_does_not_put_the_row_below_the_next_session_of_the_same_agent(self):
         agent, (mark, code) = self.claude("s1"), self.slow_read()

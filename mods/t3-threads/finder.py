@@ -35,6 +35,7 @@ class Finder:
         # For each session that is open now: what its file in AGENTS knows about its log, and the calls that can
         # start a thread, as (largest number of threads, begin, end, the ids in the output).
         self.sessions = {}
+        self.hidden = {}  # The time of each thread that is in an output and not in the list. It never changes.
         threading.Thread(target=self.look, daemon=True).start()
 
     def look(self):
@@ -63,7 +64,7 @@ class Finder:
         kind = own.rpartition(":")[0]
 
         def fits(each, begin, end):
-            if each not in created:  # It can be the thread that the call started, and that left the list.
+            if each not in created:  # T3 Code does not know it. It can be the thread that the call started.
                 return each.rpartition(":")[0] == kind
             return begin - CLOCK <= created[each] <= end + CLOCK
 
@@ -73,10 +74,17 @@ class Finder:
             owners.add((thread["found"]["agent"], thread["found"]["session"]))
         return NOBODY if len(owners) > 1 else owners.pop() if owners else None
 
-    def update(self, threads, sessions):
-        """Give each thread its found owner in `found`, and keep it in one small file for the panel."""
+    def update(self, threads, sessions, created_of):
+        """Give each thread its found owner in `found`, and keep it in one small file for the panel.
+
+        `created_of` gives {id: time} for the threads that are not in the list. A list of an agent can have old ones.
+        """
         self.read(sessions)
-        created = {thread["id"]: moment.timestamp() for thread in threads if (moment := reader.time_of(thread["created"]))}
+        listed = {thread["id"]: thread["created"] for thread in threads}
+        ids = {each for _, calls in self.sessions.values() for call in calls for each in call[3]} - set(listed)
+        self.hidden = {each: self.hidden[each] for each in ids if each in self.hidden}
+        self.hidden.update(created_of(sorted(ids - set(self.hidden))))
+        created = {each: moment.timestamp() for each, text in {**self.hidden, **listed}.items() if (moment := reader.time_of(text))}
         for thread in threads:
             owner, old = self.owner_of(thread, created), thread["found"]
             thread["found"] = {"terminal": None, "created": None, "agent": owner[0], "session": owner[1]} if owner else None

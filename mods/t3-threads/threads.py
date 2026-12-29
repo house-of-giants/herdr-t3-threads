@@ -88,7 +88,7 @@ def read(data, terminals, finder=None, detects=True):
     document = reader.document(data, os.path.expanduser(reader.RECORDS), datetime.now(timezone.utc))
     threads = document.get("threads", [])
     if finder and document["state"] == "ok":
-        finder.update(threads, sessions_in(threads, terminals, True))
+        finder.update(threads, sessions_in(threads, terminals, True), lambda ids: reader.created_of(data, ids))
     if not detects:
         for thread in threads:
             thread["found"] = None

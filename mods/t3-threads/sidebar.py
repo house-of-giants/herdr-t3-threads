@@ -715,7 +715,13 @@ def run(core, sidebar, status, options, folder, lock, finder):
             sidebar.notice_ends(terminals)
             after = [described(each) for each in terminals.values()]
             document = reads.do(lambda: threads.place(document, after), core.until, look)
+            placed, terminals = terminals, core.terminals()
+            sidebar.notice_ends(terminals)
             active, problem, good = document.get("threads", []), problem_of(document), time.monotonic()
+            for thread in active:
+                # Also `place` can be slow. If another agent took the terminal, the next read knows more.
+                if agent_in(placed.get(thread["agent"], {})) != agent_in(terminals.get(thread["agent"], {})):
+                    thread["agent"] = None
             if problem:
                 sidebar.clear()
             else:

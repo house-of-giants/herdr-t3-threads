@@ -189,7 +189,7 @@ class Pi(AgentTest):
         self.log(ONE, self.call(5, command=f"{START} # private text"))
         self.assertEqual(self.calls(pi, ONE), [])
         (start, _), = self.memory[ONE]["open"].values()
-        self.assertEqual(vars(start), {"most": 1, "waits": False, "is_filtered": False, "known": set()})
+        self.assertEqual(vars(start), {"most": 1, "waits": False, "known": set()})
         self.write(self.memory[ONE]["path"], self.result(7), mode="a")
         self.assertEqual(self.calls(pi, ONE), [(ONE, 1, 5, 7, "done")])
 

@@ -112,9 +112,23 @@ def top_level(con, thread_id):
     return thread_id
 
 
+def connect(database):
+    return sqlite3.connect(f"file:{urllib.parse.quote(database)}?mode=ro", uri=True, isolation_level=None, timeout=2)
+
+
+def created_of(data, ids):
+    """Give {thread id: time of its creation} for these threads, also for those that the list does not have."""
+    con = connect(os.path.join(data, "userdata", "statev2.sqlite"))
+    try:
+        rows = (con.execute(f"select thread_id, created_at from {THREADS} where thread_id = ?", (each,)).fetchone() for each in ids)
+        return dict(row for row in rows if row)
+    finally:
+        con.close()
+
+
 def read(database):
     """Read all the rows in one short transaction."""
-    con = sqlite3.connect(f"file:{urllib.parse.quote(database)}?mode=ro", uri=True, isolation_level=None, timeout=2)
+    con = connect(database)
     try:
         con.execute("begin")
         check_schema(con)

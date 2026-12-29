@@ -10,18 +10,20 @@ import re
 LONGEST = 128 * 1024  # Linux takes no longer argument, and a command of an agent is one argument of a shell.
 # The id of a thread that `t3 thread start` prints, such as `mcp:` and a number.
 ID = re.compile(r"(?<![\w%-])[a-z]+:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-])")
+# With --wait, the reply of the thread comes after its id, and can have other ids. T3 Code writes the id in one of these two forms.
+WITH_WAIT = re.compile(r'^\s*(?:Thread |\{\s*"threadId"\s*:\s*")(' + ID.pattern + r')(?="|\s*$)', re.MULTILINE)
 
 PLAIN, IN_QUOTES = re.compile(r"""[^\\'"`$()\s;&|#<]+"""), re.compile(r'[^\\"`$]+')
 WITH_ESCAPES = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)  # $'…' can have \' in it.
-# `<<` and the word that ends the here-document. The word can have quotes and backslashes.
-HEREDOC = re.compile(r"""<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|<>()'"\\])+)""")
+# `<<` and the word that ends the here-document. The word can have quotes and backslashes. `<<<` has no document.
+HEREDOC = re.compile(r"""(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|<>()'"\\])+)""")
 
 # Words that can stand before the name of a program, and that run it.
 BEFORE = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "exec", "command", "env", "nohup", "sudo",
           "timeout", "nice", "xargs", "{}", "npx", "bunx", "pnpx", "npm", "pnpm", "yarn", "bun", "dlx", "x"}
 LOOPS = {"for", "while", "until", "xargs"}  # These can run one command more than one time.
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
-PIPE = ["|"]
+VALUED = {"-I", "-u", "-s", "-k", "-P", "-L"}  # These options of the programs in BEFORE have a value in the next word.
 
 
 class Unknown(Exception):
@@ -31,19 +33,16 @@ class Unknown(Exception):
 class Start:
     """What the output of a command can prove: the largest number of threads, and the ids that do not count."""
 
-    def __init__(self, most, waits, is_filtered, known):
-        self.most, self.waits, self.is_filtered, self.known = most, waits, is_filtered, known
+    def __init__(self, most, waits, known):
+        self.most, self.waits, self.known = most, waits, known
 
     def ids_in(self, output):
         """Give the ids of the threads that the command can have started."""
-        ids = [each for each in ID.findall(output) if each not in self.known]
-        if self.waits:  # The reply of the thread comes after its id, and can have other ids.
-            ids = [] if self.is_filtered else ids[:1]
-        return set(ids)
+        return set(WITH_WAIT.findall(output)[:1] if self.waits else ID.findall(output)) - self.known
 
 
 def commands_in(text):
-    """Give the words of each simple command in a shell text, also of those in $( ), ( ) and ` `. PIPE is between two commands.
+    """Give the words of each simple command in a shell text, also of those in $( ), ( ) and ` `.
 
     A text in quotes stays in its word.
     """
@@ -97,7 +96,7 @@ def commands_in(text):
             _, words, word, quoted, is_list = outer.pop()
         elif pair == "$(" or sign == "`" or sign == "(" and not quoted:
             outer.append(("`" if sign == "`" else ")", words, None if sign == "(" and word is None else add(""), quoted, is_list))
-            is_list = is_list or sign == "(" and word is not None  # For example a=(b c). Its words are no command.
+            is_list = sign == "(" and (is_list or word is not None)  # For example a=(b c). Its words are no command, but a $( ) in it is.
             words, word, quoted, at = [], None, False, at + (pair == "$(")
         elif sign in " \t\r" and not quoted:
             if word is not None:
@@ -105,8 +104,6 @@ def commands_in(text):
                 word = None
         elif sign in "\n;&|)" and not quoted:
             end()
-            if sign == "|" and text[at:at + 1] != "|" and text[at - 2:at - 1] != "|":
-                found.append(PIPE)
             if sign == "\n" and ends:
                 at = after_documents(text, at, ends)
                 ends = []
@@ -135,7 +132,7 @@ def after_documents(text, at, ends):
 def program_at(words):
     """Give the position of the program after the words that can stand before it."""
     for at, word in enumerate(words):
-        if os.path.basename(word) not in BEFORE and not re.match(r"\w+=|-|\d+(\.\d+)?[smhd]?$", word):
+        if os.path.basename(word) not in BEFORE and words[max(at - 1, 0)] not in VALUED and not re.match(r"\w+=|-|\d+(\.\d+)?[smhd]?$", word):
             return at
     return len(words)
 
@@ -147,10 +144,9 @@ def is_start(words):
 
 
 def read(text, depth=0):
-    """Give the largest number of starts, if one of them waits, and if there is a filter after one that waits."""
-    starts, waits, is_filtered, is_loop = 0, False, False, False
+    """Give the largest number of starts, and if one of them waits."""
+    starts, waits, is_loop = 0, False, False
     for words in commands_in(text):
-        is_filtered = is_filtered or waits and words is PIPE
         at = program_at(words)
         program = words[at:]
         is_loop = is_loop or not LOOPS.isdisjoint(words[:at + 1])
@@ -158,8 +154,8 @@ def read(text, depth=0):
             starts, waits = starts + 1, waits or any(re.match("--wait(=|$)", word) for word in program)
         elif depth < 3 and len(program) > 2 and os.path.basename(program[0]) in SHELLS and re.fullmatch(r"-[a-z]*c", program[1]):
             inner = read(program[2], depth + 1)
-            starts, waits, is_filtered = starts + inner[0], waits or inner[1], is_filtered or inner[2]
-    return math.inf if starts and is_loop else starts, waits, is_filtered
+            starts, waits = starts + inner[0], waits or inner[1]
+    return math.inf if starts and is_loop else starts, waits
 
 
 def start_in(text):
@@ -167,7 +163,7 @@ def start_in(text):
     if len(text) > LONGEST or not re.search(r"\bstart\b", text):
         return None
     try:
-        most, waits, is_filtered = read(text)
+        most, waits = read(text)
     except Unknown:
         return None
-    return Start(most, waits, is_filtered, set(ID.findall(text))) if most else None
+    return Start(most, waits, set(ID.findall(text))) if most else None

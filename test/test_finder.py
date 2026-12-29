@@ -56,9 +56,12 @@ class Command(unittest.TestCase):
                     self.assertEqual(most_in(given), 0)
 
     def test_the_number_of_threads_that_a_command_can_start(self):
-        for command, most in ((f"{START}; {START}", 2), (f"{START}; bash -c '{START} && {START}'", 3), (f"for each in a b; do {START}; done", math.inf),
+        for command, most in ((f"{START}; {START}", 2), ('t3 thread start . - <<< "Fix one"\nt3 thread start . - <<< "Fix two"', 2),
+                              (f'id=$(jq -r .a <<< "$text")\n{START}', 1), (f"{START}; bash -c '{START} && {START}'", 3), (f"for each in a b; do {START}; done", math.inf),
+                              (f'ids=(); for p in a b; do ids+=("$({START})"); done; echo "${{ids[@]}}"', math.inf), (f"ids=($({START}) b)", 1),
                               (f"while true; do\n{START}; done", math.inf), (f"until {START}; do sleep 1; done", math.inf),
-                              (f"echo a b | xargs -I {{}} {START} {{}}", math.inf), (f"for a in b; do bash -c '{START}'; done", math.inf)):
+                              (f"echo a b | xargs -I {{}} {START} {{}}", math.inf),
+                              (f"printf '%s\\n' a b | xargs -P 2 -I % {START} %", math.inf), (f"env -u T3_X timeout -k 5 -s INT 60 {START}", 1), (f"for a in b; do bash -c '{START}'; done", math.inf)):
             with self.subTest(command):
                 self.assertEqual(most_in(command), most)
 
@@ -96,9 +99,13 @@ class Output(unittest.TestCase):
                     self.assertEqual(self.ids(command, output), {A})
         self.assertEqual(self.ids(f"{START} 'Explain --wait'", f"{A} {B}"), {A, B})
 
-    def test_a_filter_after_wait_gives_no_id_because_the_first_one_can_come_from_the_reply(self):
-        for command in (f"{START} --wait | tail -n 1", in_codex(f"{START} --wait --json | jq -r .reply")):
-            self.assertEqual(self.ids(command, f"I launched {B}."), set())
+    def test_with_wait_an_id_without_the_words_of_t3_does_not_count_because_it_can_come_from_the_reply(self):
+        for command in (f"{START} --wait | tail -n 1", in_codex(f"{START} --wait --json | jq -r .reply"),
+                        f'result=$({START} --wait --json)\njq -r .reply <<< "$result"', f"{START} --wait --json > r.json; jq -r .reply r.json"):
+            for output in (f"I launched {B}.", B, f"Thread {B} is open now.", f'Done: {{"threadId": "{B}"}}'):
+                with self.subTest(command + output):
+                    self.assertEqual(self.ids(command, output), set())
+        self.assertEqual(self.ids(f"npm test; {START} --wait", f"3 tests pass\nThread {A}\nI launched this:\nThread {B}"), {A})
 
 
 class Agents:
@@ -125,13 +132,14 @@ class Owner(unittest.TestCase):
         self.start()
 
     def start(self):
-        self.pi, self.codex = Agents(), Agents()
+        self.pi, self.codex, self.hidden = Agents(), Agents(), {}  # `hidden` has the threads of T3 that are not in the list.
         self.finder = finder.Finder({"pi": self.pi, "codex": self.codex}, self.folder)
 
     def owners(self, created, pi=("s1",), codex=("s2",)):
         """Give the owner of each thread. `created` has the second of the start of each thread."""
         threads = [{"id": each, "created": f"2026-01-01T00:00:{second:02}Z", "found": self.saved(each)} for each, second in created.items()]
-        self.finder.update(threads, {"pi": {"t1": list(pi)}, "codex": {"t2": list(codex)}})
+        hidden = {each: f"2026-01-01T00:00:{second:02}Z" for each, second in self.hidden.items()}
+        self.finder.update(threads, {"pi": {"t1": list(pi)}, "codex": {"t2": list(codex)}}, lambda ids: {each: hidden[each] for each in ids if each in hidden})
         return {each["id"]: each["found"] and (each["found"]["agent"], each["found"]["session"]) for each in threads}
 
     def saved(self, thread_id):
@@ -155,10 +163,17 @@ class Owner(unittest.TestCase):
     def test_more_threads_than_the_call_can_start_give_no_owner(self):
         self.pi.new = [self.call("s1", START, f"{A}\n{B}")]
         self.assertEqual(self.owners({A: 11, B: 11}), {A: None, B: None})
+        self.assertEqual(self.owners({B: 11}), {B: None})  # Nothing knows the time of the other thread.
+        self.hidden = {A: 11}
         self.assertEqual(self.owners({B: 11}), {B: None})  # The thread that the call started can be the one that left the list.
         self.start()
         self.pi.new = [self.call("s1", START, f"{A}\n{B}")]
         self.assertEqual(self.owners({A: 11, B: 20}), {A: ("pi", "s1"), B: None})
+
+    def test_a_list_after_the_start_with_an_old_thread_that_is_hidden_gives_the_owner(self):
+        self.pi.new = [self.call("s1", f"{START}; t3 thread list", f"Thread {A}\n{A}  Fix it\n{B}  An old one\n{C}  Another one")]
+        self.hidden = {B: 2, C: 3}
+        self.assertEqual(self.owners({A: 11}), {A: ("pi", "s1")})
 
     def test_json_with_the_ids_of_other_things_gives_the_owner(self):
         self.pi.new = [self.call("s1", START, json.dumps({"threadId": A, "projectId": B[4:], "runId": f"run:{C[4:]}"}))]
@@ -181,7 +196,7 @@ class Owner(unittest.TestCase):
     def test_a_thread_without_a_known_time_has_no_owner(self):
         self.pi.new = [self.call("s1", START, A)]
         thread = {"id": A, "created": "yesterday", "found": None}
-        self.finder.update([thread], {"pi": {"t1": ["s1"]}})
+        self.finder.update([thread], {"pi": {"t1": ["s1"]}}, lambda ids: {})
         self.assertIsNone(thread["found"])
 
     def test_a_thread_that_t3_shows_later_than_the_log_has_its_owner(self):
