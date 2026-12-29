@@ -39,7 +39,8 @@ def latest_start(pid, stamp):
             ticks = int(file.read().rpartition(")")[2].split()[19])
         with open("/proc/uptime", encoding="utf-8") as file:
             uptime = float(file.read().split()[0])
-        return time.time() - uptime + ticks / os.sysconf("SC_CLK_TCK")
+        # The process started in this tick. Thus the latest start is the end of the tick.
+        return time.time() - uptime + (ticks + 1) / os.sysconf("SC_CLK_TCK")
     except OSError:  # macOS has no /proc, and its `ps` gives full seconds.
         return time.mktime(time.strptime(stamp, "%a %b %d %H:%M:%S %Y")) + 1
 

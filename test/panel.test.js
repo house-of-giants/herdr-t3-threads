@@ -46,6 +46,40 @@ test("a click while T3 Code does not run says so and opens nothing", async () =>
   assert.deepEqual([herdr.execs, herdr.opened], [[], []]);
 });
 
+const hermes = (address, more) => {
+  const program = { key: "hermes", name: "Hermes" };
+  herdr.terminals = [{ address, created_ms: 0, program, foreground: { pid: 7, argv: ["hermes"] } }];
+  herdr.agents = [{ address, program, pane: "pane-9", tab: "x", tab_name: "Checkout", space_name: "Storefront" }];
+  herdr.sessions = { [address]: ["s1"] };
+  return { ...thread("a"), record: { agent: "hermes", session: "s1", terminal: null, written: 1 } };
+};
+
+test("a click on a group goes to the pane of its agent", async () => {
+  const panel = await start(answer({ threads: [hermes("t1")] }));
+  click(panel, "group-t1");
+  assert.deepEqual(herdr.runs, [["pane.focus", { pane: "pane-9" }]]);
+});
+
+test("a thread stays under its agent when one session lookup fails", async () => {
+  const panel = await start(answer({ threads: [hermes("t1")] }));
+  herdr.sessions = null;
+  await tick();
+  assert.ok(find(panel.render(), "group-t1"));
+});
+
+test("with a machine in the settings, both programs run there", async () => {
+  herdr.settings = '{"machine": "box"}';
+  await start(answer({ threads: [hermes("box/t1")] }));
+  assert.deepEqual(herdr.execs.map(([, given, { on }]) => [given[2], on]), [["reader.py", "box"], ["hermes.py", "box"]]);
+});
+
+test("a change of the settings removes the list of the old T3 Code", async () => {
+  const panel = await start(answer());
+  Object.assign(herdr, { settings: '{"machine": "box"}', answer: null });
+  await tick();
+  assert.equal(find(panel.render(), "thread-a"), undefined);
+});
+
 test("the panel reads at each tick, but not while the window is hidden", async () => {
   await start(answer());
   const reads = async visible => {

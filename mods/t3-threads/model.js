@@ -9,7 +9,7 @@ export const AGENTS = ["hermes"];
 export const STATUS = {
   needs_you: "Needs you",
   working: "Working",
-  in_review: "In review",
+  waiting: "Waiting",
   failed: "Failed",
   done: "Done",
   stopped: "Stopped",
@@ -138,11 +138,17 @@ export function ageOf(ms) {
   return hours < 24 ? `${hours} h ago` : hours < 48 ? "1 day ago" : `${Math.floor(hours / 24)} days ago`;
 }
 
-/** Tell if a value is an answer of reader.py. */
-export const isDocument = value => value?.state === "ok" ? Array.isArray(value.threads) : ["not_found", "unsupported"].includes(value?.state);
+const isText = value => typeof value === "string";
+const isRow = value => isText(value?.id) && isText(value.title) && isText(value.status);
+
+/** Tell if a value is a complete answer of reader.py. */
+export const isDocument = value => value?.state === "ok"
+  ? isText(value.environment) && Array.isArray(value.threads) && value.threads.every(isRow)
+  : ["not_found", "unsupported"].includes(value?.state);
 
 /** Tell if a value is an answer of `agents/<agent>.py`. */
-export const isSessions = value => value !== null && typeof value === "object" && Object.values(value).every(Array.isArray);
+export const isSessions = value => value !== null && typeof value === "object" && !Array.isArray(value)
+  && Object.values(value).every(ids => Array.isArray(ids) && ids.every(isText));
 
 /** Read the answer of a Python program. A login script on another machine can print lines before it. */
 export function answerOf(stdout, isAnswer) {

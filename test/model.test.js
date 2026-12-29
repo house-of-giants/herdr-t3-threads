@@ -153,12 +153,16 @@ test("a failed read shows its own problem and not the last answer without a list
 });
 
 test("the answer is the last line, and a different answer is not a problem of the connection", () => {
-  const answer = { state: "ok", threads: [] };
+  const row = { id: "a", title: "A", status: "working", record: null };
+  const answer = { state: "ok", environment: "env-1", threads: [row] };
   assert.deepEqual(answerOf(`Welcome to box\n${JSON.stringify(answer)}\n`, isDocument), answer);
   assert.deepEqual(answerOf('{"state": "not_found", "data": "~/.t3"}', isDocument).data, "~/.t3");
   assert.deepEqual(answerOf('{"t1": ["s1"]}', isSessions), { t1: ["s1"] });
   for (const [text, isAnswer] of [["", isDocument], ["Welcome to box", isDocument], [`${JSON.stringify(answer)}\n{}`, isDocument],
-    ['{"state": "ok"}', isDocument], ["null", isDocument], ["null", isSessions], ['{"t1": "s1"}', isSessions]]) {
+    ['{"state": "ok"}', isDocument], ["null", isDocument],
+    ['{"state": "ok", "threads": []}', isDocument], ['{"state": "ok", "environment": "e", "threads": [null]}', isDocument],
+    ['{"state": "ok", "environment": "e", "threads": [{"id": "a"}]}', isDocument],
+    ["null", isSessions], ["[]", isSessions], ['{"t1": "s1"}', isSessions], ['{"t1": [null]}', isSessions]]) {
     assert.throws(() => answerOf(text, isAnswer), error => problemOf(error, "box").title === "Cannot read T3 Code", text);
   }
 });

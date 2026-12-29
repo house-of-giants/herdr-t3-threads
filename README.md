@@ -31,7 +31,7 @@ With T3 Code on the same computer and in its default directory, there is nothing
 | --- | --- |
 | Needs you | The thread, or a subagent below it, waits for an answer, an approval or a secret. |
 | Working | The newest run is active. |
-| In review | The newest run is complete, but a subagent is still open or the thread watches a pull request. |
+| Waiting | The newest run is complete, but a subagent is still open or the thread watches a pull request. |
 | Failed | The newest run failed. |
 | Done | The newest run is complete. |
 | Stopped | The newest run was interrupted, cancelled or rolled back. |
@@ -39,7 +39,7 @@ With T3 Code on the same computer and in its default directory, there is nothing
 
 If more than one status fits, the first one in the table wins. Click a thread to open it in T3 Code. Click a group to go to its agent. Click the arrow to fold a group. A thread that needs you stays visible in a folded group.
 
-The panel lists top-level threads. It hides archived, deleted, settled and snoozed threads. A thread that is done, failed or stopped leaves the list after you open it in T3 Code.
+The panel lists top-level threads. It hides archived, deleted, settled and snoozed threads, and threads that another T3 Code delegated to this one. A thread that is done, failed or stopped leaves the list after you open it in T3 Code.
 
 ## Settings
 
@@ -73,13 +73,13 @@ python3 ~/.config/herdr-app/mods/t3-threads/record.py "$id"
 1. `HERMES_SESSION_ID`, the session of a [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 2. `HC_TERMINAL_ID`, the Herdr terminal. Herdr sets it for each program in its terminals.
 
-A record with a session follows the agent when you resume it in another tab. A record with a terminal is good while that terminal exists. If the agent is closed, or if one session is open in two tabs, its threads go to the T3 group. The same happens to a terminal record when the terminal closes.
+A record with a session follows the agent when you resume it in another tab. A record with a terminal is good while that terminal exists. If the agent is closed, or if one session is open in two tabs, its threads go to the T3 group. The same happens to a terminal record when the terminal closes, and to the earlier threads of a Hermes agent after `/new`.
 
 You can also name the source yourself:
 
 ```sh
-record.py THREAD_ID --terminal t7
-record.py THREAD_ID --agent hermes --session SESSION_ID
+python3 ~/.config/herdr-app/mods/t3-threads/record.py THREAD_ID --terminal t7
+python3 ~/.config/herdr-app/mods/t3-threads/record.py THREAD_ID --agent hermes --session SESSION_ID
 ```
 
 The record is a small JSON file on the machine that has T3 Code. Any program can write one. The name is the thread id with URL encoding, and the content has one of two forms:

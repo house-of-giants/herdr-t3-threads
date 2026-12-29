@@ -3,7 +3,7 @@
 /** What Herdr has and what the panel did. */
 export const herdr = {};
 export function reset() {
-  Object.assign(herdr, { visible: true, answer: null, execs: [], opened: [], notices: [], draws: 0, timers: [], tasks: [] });
+  Object.assign(herdr, { visible: true, answer: null, execs: [], opened: [], notices: [], draws: 0, timers: [], tasks: [], runs: [], agents: [], terminals: [], settings: null });
   globalThis.localStorage = { getItem: () => null, setItem() {} };
 }
 
@@ -41,13 +41,14 @@ export const find = (tree, key) => tree?.key === key ? tree : (tree?.content ?? 
 export class View {}
 export { element as div, element as svg, element as image, element as h_flex, element as v_flex };
 
-export const agents = () => [], terminals = () => [], spaces = () => [], settings = () => ({ zoom: 1 }), props = () => ({});
+export const agents = () => herdr.agents, terminals = () => herdr.terminals, spaces = () => [], settings = () => ({ zoom: 1 }), props = () => ({});
 export const theme = () => new Proxy({}, { get: () => "#000000" });
-export const appHome = () => "", checking = () => false, run = () => {};
+export const appHome = () => "", checking = () => false, run = (...given) => { herdr.runs.push(given); };
 export const window = () => ({ visible: herdr.visible, platform: "linux" });
-export const readTextFile = async name => name.endsWith("settings.json") ? null : "source";
+export const readTextFile = async name => name.endsWith("settings.json") ? herdr.settings : name.split("/").pop();
 export const notify = notice => herdr.notices.push(notice);
 export const exec = async (...given) => {
   herdr.execs.push(given);
-  return { code: 0, stdout: JSON.stringify(herdr.answer), stderr: "" };
+  const answer = given[1][2] === "hermes.py" ? herdr.sessions : herdr.answer;
+  return { code: answer ? 0 : 1, stdout: JSON.stringify(answer), stderr: "" };
 };

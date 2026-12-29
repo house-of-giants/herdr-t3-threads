@@ -133,7 +133,7 @@ export default class T3Threads extends View {
     if (status === "working") return slot.child(svg(`${MOD}/spinner.svg`).size(12).text_color(t.working).spin(900));
     if (status === "failed") return icon("cross", 10, t.ansi1);
     if (status === "stopped") return icon("stop", 8, t.dim);
-    if (status === "in_review") return icon("half", 10, t.working);
+    if (status === "waiting") return icon("half", 10, t.working);
     if (status === "unknown") return slot.text_size(11).text_color(t.unknown).child("?");
     return slot.child(div().size(7).rounded_full().bg(status === "done" ? t.done : t.blocked));
   }

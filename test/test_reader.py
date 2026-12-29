@@ -98,20 +98,20 @@ class Status(ReaderTest):
         self.t3.request("fork")
         self.assertEqual(self.statuses(), {"top": "done", "fork": "needs_you"})
 
-    def test_a_completed_thread_is_in_review_while_a_subagent_is_open(self):
+    def test_a_completed_thread_is_waiting_while_a_subagent_is_open(self):
         self.t3.thread("open", "completed")
         self.t3.subagent("child that has no run yet", "open", status="queued")
         self.t3.thread("again", "completed")
         self.t3.subagent("child that got a new message", "again", "completed", "running", status="completed")
         self.t3.thread("ended", "completed")
         self.t3.subagent("ended child", "ended", "completed", status="completed")
-        self.assertEqual(self.statuses(), {"open": "in_review", "again": "in_review", "ended": "done"})
+        self.assertEqual(self.statuses(), {"open": "waiting", "again": "waiting", "ended": "done"})
 
-    def test_a_completed_thread_is_in_review_while_it_watches_a_pull_request(self):
+    def test_a_completed_thread_is_waiting_while_it_watches_a_pull_request(self):
         self.t3.thread("watches", "completed", pullRequests=[{"source": "manual", "watch": {"since": at(1)}}])
         self.t3.thread("link only", "completed", pullRequests=[{"source": "manual"}])
         self.t3.thread("removed", "completed", pullRequests=[{"source": "stack-dismissed", "watch": {}}])
-        self.assertEqual(self.statuses(), {"watches": "in_review", "link only": "done", "removed": "done"})
+        self.assertEqual(self.statuses(), {"watches": "waiting", "link only": "done", "removed": "done"})
 
     def test_an_open_subagent_does_not_change_a_failed_or_working_thread(self):
         for run in ("failed", "running"):
@@ -174,7 +174,7 @@ class Listing(ReaderTest):
         self.t3.subagent("child", "reviews", "running")
         self.t3.thread("unknown", "teleported", **seen)
         self.assertEqual(self.statuses(), {
-            "working": "working", "asks": "needs_you", "reviews": "in_review", "unknown": "unknown"})
+            "working": "working", "asks": "needs_you", "reviews": "waiting", "unknown": "unknown"})
 
     def test_the_thread_with_the_newest_run_is_first(self):
         self.t3.thread("old thread, new run", ("completed", 1, 2), ("running", 50, 0), minute=0)
@@ -205,6 +205,19 @@ class Source(ReaderTest):
     def test_no_database_is_not_found_and_not_an_empty_list(self):
         for data, shown in (("~/nothing", "~/nothing"), (self.home + "/nothing", "~/nothing"), ("/nothing", "/nothing")):
             self.assertEqual(self.read(data=data), {"state": "not_found", "data": shown})
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read each directory")
+    def test_a_file_that_the_reader_cannot_read_is_an_error_with_its_name(self):
+        self.t3.thread("a", "running")
+        os.chmod(self.t3.state, 0)
+        self.addCleanup(os.chmod, self.t3.state, 0o700)
+        closed = self.run_reader()
+        os.chmod(self.t3.state, 0o700)
+        os.unlink(os.path.join(self.t3.state, "environment-id"))
+        missing = self.run_reader()
+        self.assertEqual([closed.returncode, missing.returncode], [1, 1])
+        self.assertIn("statev2.sqlite", closed.stderr)
+        self.assertIn("environment-id", missing.stderr)
 
     def test_the_old_database_is_unsupported(self):
         os.makedirs(os.path.join(self.home, "old", "userdata"))

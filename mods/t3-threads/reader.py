@@ -139,14 +139,14 @@ def read(database):
         con.close()
 
 
-def status_of(run_status, has_request, is_in_review):
+def status_of(run_status, has_request, is_waiting):
     """Give the status of a thread. The first match wins."""
     if has_request:
         return "needs_you"
     if run_status in ACTIVE:
         return "working"
     if run_status == "completed":
-        return "in_review" if is_in_review else "done"
+        return "waiting" if is_waiting else "done"
     if run_status == "failed":
         return "failed"
     return "stopped" if run_status in STOPPED else "unknown"
@@ -230,7 +230,9 @@ def document(data, records, now):
     database = os.path.join(state, "statev2.sqlite")
     server = load(os.path.join(state, "server-runtime.json"))
     known = server or {}
-    if not os.path.exists(database):
+    try:
+        os.stat(database)  # An error other than a missing file goes to the caller.
+    except FileNotFoundError:
         if os.path.exists(os.path.join(state, "state.sqlite")):
             return {"state": "unsupported", "reason": "This T3 Code version has only the old database, state.sqlite."}
         home = os.path.expanduser("~")
@@ -241,7 +243,7 @@ def document(data, records, now):
         rows, requests, parents = read(database)
         if any(row[9] != "object" for row in rows):
             raise Unsupported("a thread has no lineage")
-    except (Unsupported, FileNotFoundError) as error:
+    except Unsupported as error:
         return {"state": "unsupported", "reason": str(error), "version": known.get("serverVersion")}
     threads = []
     for thread_id, title, project, run_status, ended, visited, until, since, watches, _ in rows:

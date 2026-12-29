@@ -69,7 +69,8 @@ class Hermes(unittest.TestCase):
     def test_the_file_of_the_terminal_comes_before_the_resume_option(self):
         pid, path = self.process_with_a_terminal()
         with open(path, "w") as file:
-            json.dump({"session_id": "after-new", "cwd": "/", "ts": time.time()}, file)
+            # Hermes writes the file more than one second after its start.
+            json.dump({"session_id": "after-new", "cwd": "/", "ts": time.time() + 1}, file)
         self.assertEqual(self.sessions(t1=(pid, ["hermes", "--resume", "before-new"]), t2=(pid, ["hermes"])),
                          {"t1": ["after-new"], "t2": ["after-new"]})
 
@@ -85,6 +86,15 @@ class Hermes(unittest.TestCase):
         with open(path, "w") as file:
             json.dump({"session_id": "previous", "cwd": "/", "ts": before - 0.1}, file)
         self.assertEqual(self.sessions(t1=(pid, ["hermes", "--resume", "now"]), t2=(pid, ["hermes"])), {"t1": ["now"]})
+
+    def test_the_latest_start_is_never_before_the_real_start(self):
+        """Linux gives the start in ticks of 10 ms. A file from the same tick can be from the program before."""
+        for _ in range(40):
+            before = time.time()
+            process = subprocess.Popen(["sleep", "9"])
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+            self.assertGreaterEqual(hermes.latest_start(process.pid, ""), before)
 
     def test_without_a_process_directory_the_start_is_the_end_of_the_second_that_ps_gives(self):
         """macOS has no /proc. A process can start at any time in the second that `ps` gives."""

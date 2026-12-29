@@ -19,7 +19,7 @@ The marks:
 | --- | --- | --- |
 | Needs you | 7px dot, and an 18px chip with the words in place of the status | `blocked`, chip background `blocked` + `26` |
 | Working | 12px ring that turns once in 900ms | `working` |
-| In review | 10px circle, half full | `working` |
+| Waiting | 10px circle, half full | `working` |
 | Failed | 10px cross | `ansi1` |
 | Done | 7px dot | `done` |
 | Stopped | 8px square with round corners | `dim` |
@@ -35,7 +35,7 @@ When there is no list, the panel has a 13px title and a 12px `muted` text: T3 Co
 - A click on a thread opens it in T3 Code. A click on a group goes to the agent's pane. A click on the T3 group folds it. The chevron folds each group, and folds stay after a restart.
 - A folded group still shows its threads that need the person. These threads are also first in their group. Then the thread with the newest run comes first.
 - Hover gives a row the `hover` color and a tooltip with the full title, the project and the status.
-- The first status that fits wins: needs you, working, in review, failed, done, stopped. A request in a subagent thread counts for the top-level thread.
+- The first status that fits wins: needs you, working, waiting, failed, done, stopped. A request in a subagent thread counts for the top-level thread.
 - A done, failed or stopped thread goes away after the person opened it in T3 Code.
 - If a read fails, the last list stays. After 12 seconds, the list gets 70% opacity, and a warning above it gives the reason and the age.
 - If the T3 Code server is not running, a warning says that statuses can be out of date.
