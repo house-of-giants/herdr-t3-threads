@@ -129,7 +129,7 @@ export default class T3Threads extends View {
       return;
     }
     // Herdr opens only web addresses. The system knows the link of the T3 Code app.
-    const failed = reason => notify({ title: "Cannot open the T3 Code app", body: `${reason}. To use a browser, set "url" in the settings.json of this mod.`, level: "error" });
+    const failed = reason => notify({ title: "Cannot open the T3 Code app", body: `${reason}. To use a browser, click the line at the bottom of the panel and change "Threads open in".`, level: "error" });
     cx.spawn(async () => {
       try {
         const result = await exec(window()?.platform === "macos" ? "open" : "xdg-open", [link]);

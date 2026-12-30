@@ -45,15 +45,15 @@ The line at the bottom says if the sidebar rows are on. Click it to see what the
 - **Read the session logs of agents.** This is how a thread of Pi, Claude Code, Codex or Hermes Agent finds [its agent](#put-a-thread-below-its-agent). The logs have your conversations. The program [reads them on that machine only](#what-it-runs-and-reads). If you turn this off, only a thread that its agent [recorded](#all-other-agents) has a row.
 - **Machine.** The machine that has T3 Code.
 - **T3 Code data.** The directory where T3 Code keeps its data. The panel finds the default one, and each one that T3 Code uses at that moment.
-- **Threads open in.** Without an address, a click opens the T3 Code desktop app on this computer. Add the address of T3 Code in your browser, for example `https://t3.example.com`, to open that.
+- **Threads open in.** Without an address, a click opens the T3 Code desktop app on this computer. To open your browser, change it to the address that T3 Code has there, for example `https://t3.example.com`.
 
 ## Update and remove
 
-To update, give your agent the install line again, or copy the folder again. The next time the panel opens, it updates the background program too. Your options stay. An older mod never replaces a newer program.
+To update, give your agent the install line again, or copy the folder again. The next time the panel opens, it updates the background program too. Your options stay. If the new program does not start, the earlier one runs again, and the panel says why. An older mod never replaces a newer program.
 
-If you ran the program from a clone before, open the panel, click the line at the bottom, and click **Move it into the mod**. It keeps your options and does not change the clone. You can delete the clone after that, if no other command uses it.
+If you ran the program from a clone before, open the panel, click the line at the bottom, and click **Use the copy of this mod**. It keeps your options and does not change the clone. You can delete the clone after that, if no other command uses it.
 
-To remove the rows, click the line at the bottom of the panel and then **Remove**. This stops the background program and deletes it, with its service. The small records that say which agent started which thread stay in `~/.local/state/herdr-t3-threads` on that machine. You can delete that folder.
+To remove the rows, click the line at the bottom of the panel and then **Remove**. This stops the background program and deletes it, with its service. It deletes only what the panel installed. The small records that say which agent started which thread stay in `~/.local/state/herdr-t3-threads` on that machine. You can delete that folder.
 
 To remove the panel too, delete `~/.config/herdr-app/mods/t3-threads` and `~/.config/herdr-app/data/t3-threads` after that. If you added the panel to a layout, first remove its block from the file of that layout.
 

@@ -144,37 +144,45 @@ def check():
     systemctl("list-units", NAME)
 
 
-def tried(*words):
-    """Use systemctl while another error is on its way to the person. That error is the important one."""
-    with contextlib.suppress(SystemExit):
-        systemctl(*words)
+def tried(step, *given):
+    """Do one step of the way back. If it fails, the next one must still run, and the person must see the first error."""
+    with contextlib.suppress(OSError, SystemExit):
+        step(*given)
 
 
-def start(text, undo=lambda: None):
-    """Write the unit file, and start the service. After an error, `undo` runs, and the earlier service continues."""
-    path, old = unit_path(), unit_text()
+def start(text, undo=lambda: None, confirm=lambda: None):
+    """Write the unit file, and start the service. `confirm` gives an error if the program did not start.
+
+    After an error, `undo` runs, and the earlier service continues.
+    """
+    # The unit file can be a link to a file that the person keeps in another place. The link must stay.
+    path, old = os.path.realpath(unit_path()), unit_text()
     is_restarted = False
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        if old is not None:
+            write(path + ".old", old)  # The way back must not need space on the disk.
         write(path, text)
         systemctl("daemon-reload")
         # systemd can look in another folder, for example because only this shell has XDG_CONFIG_HOME.
         systemctl("enable", NAME)
         is_restarted = True
         systemctl("restart", NAME)
+        confirm()
     except BaseException:
-        undo()
+        tried(undo)
         if old is None:
             if is_restarted:
-                tried("disable", "--now", NAME)
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(path)
+                tried(systemctl, "disable", "--now", NAME)
+            tried(os.unlink, path)
         else:
-            write(path, old)
-        tried("daemon-reload")
+            tried(os.replace, path + ".old", path)
+        tried(systemctl, "daemon-reload")
         if old is not None and is_restarted:
-            tried("restart", NAME)
+            tried(systemctl, "restart", NAME)
         raise
+    finally:
+        tried(os.unlink, path + ".old")
 
 
 def setup(command):
@@ -185,14 +193,42 @@ def setup(command):
     print(f"Wrote {unit_path()}")
 
 
+def installed():
+    """Give the paths in PROGRAM that install.py made. The folder can also have files of the person, for example a clone."""
+    folder = os.path.expanduser(PROGRAM)
+    try:
+        paths = [os.path.join(folder, name) for name in os.listdir(folder)]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    links = ("current", "current.new", "current.old")
+    return [path for path in paths if (os.path.basename(path) in links if os.path.islink(path)
+                                       else os.path.isdir(path) and re.fullmatch(r"[0-9.]+-[a-z0-9_]{8}", os.path.basename(path)))]
+
+
+def leftovers():
+    """Give the paths that stay after a set-up that something killed, and all that `installed` gives."""
+    path = os.path.realpath(unit_path())
+    return installed() + [each for each in (path + ".new", path + ".old") if os.path.lexists(each)]
+
+
+def delete(paths):
+    """Delete files, links and folders of the set-up. If PROGRAM is empty then, delete it too."""
+    for path in paths:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    tried(os.rmdir, os.path.expanduser(PROGRAM))
+
+
 def remove():
     """Stop the program. Remove its service, and the files that install.py put on this machine. The rows end with the program.
 
     A second call removes what a failed first call left. Tell if something was there.
     """
-    path, folder = unit_path(), os.path.expanduser(PROGRAM)
+    path = unit_path()
     with alone():
-        if not os.path.exists(path) and not os.path.lexists(folder):
+        if not os.path.exists(path) and not leftovers():
             return False
         try:
             if os.path.exists(path):
@@ -200,6 +236,6 @@ def remove():
                 os.unlink(path)
                 systemctl("daemon-reload")
         finally:
-            if not os.path.exists(path) and os.path.lexists(folder):
-                shutil.rmtree(folder)
+            if not os.path.exists(path):
+                delete(leftovers())
     return True

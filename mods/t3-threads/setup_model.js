@@ -4,6 +4,9 @@ import { ageOf } from "./model.js";
 export const nameOf = machine => machine ?? "this computer";
 export const titleOf = machine => machine ?? "This computer";
 
+/** Put the name of the machine in a text of install.py, which does not know that name. */
+export const onMachine = (text, machine) => text.replace(/\bthis machine\b/gi, words => words[0] === "T" ? titleOf(machine) : nameOf(machine));
+
 /** Tell if a machine has T3 Code, or a service that shows its threads. */
 export const hasT3 = answer => Boolean(answer?.service || answer?.directories?.length);
 
@@ -16,7 +19,7 @@ export function machineOf(answers) {
 /** Say in a few words what a machine has. */
 export function aboutOf({ answer, problem }) {
   if (problem) return problem.title;
-  if (answer.service) return "The sidebar rows are on here";
+  if (programOf(answer)) return "The sidebar rows are on here";
   if (answer.directories.some(each => each.runs)) return "T3 Code runs here";
   return answer.directories.length ? "Has T3 Code data" : "No T3 Code found";
 }
@@ -24,7 +27,7 @@ export function aboutOf({ answer, problem }) {
 /** Give the data directory as { data }, or say why a person must give it. A service without `data` uses the default. */
 export function dataOf({ file, choice, answer }) {
   if (file?.data) return { data: file.data };
-  if (answer?.service && answer.service.kind !== "unknown") return { data: answer.service.data };
+  if (programOf(answer)) return { data: answer.service.data };
   if (choice?.data) return answer && !answer.directories.length ? { missing: true } : { data: choice.data };
   if (!answer) return { unknown: true };
   if (answer.directories.length === 1) return { data: answer.directories[0].path };
@@ -35,6 +38,7 @@ export function dataOf({ file, choice, answer }) {
 export function stateOf(service, busy) {
   if (busy === "update") return { tone: "busy", title: "Updating the program…", text: "The rows come back in a few seconds." };
   if (busy === "remove") return { tone: "busy", title: "Removing the program…", text: "" };
+  if (busy === "clear") return { tone: "busy", title: "Deleting the files…", text: "" };
   if (busy) return { tone: "busy", title: "Starting the program…", text: "" };
   if (service.kind === "unknown") return { tone: "bad", title: "Another service has this name", text: `This panel did not make ${service.path}, so it does not change it.` };
   if (!service.runs) return { tone: "bad", title: "The program does not run", text: "It normally starts again by itself in a few seconds." };
@@ -50,6 +54,9 @@ export function lastProblemOf(service, now) {
   const ends = /[.!?]$/.test(problem.text) ? "" : ".";
   return `Last problem, ${ageOf(now - problem.since * 1000)}: ${problem.title}. ${problem.text}${ends}`;
 }
+
+/** Tell if the program is one that the panel can know and change. A file of another person can have the same name. */
+export const programOf = answer => answer?.service && answer.service.kind !== "unknown" ? answer.service : null;
 
 /** Give the short state for the line below the list. */
 export function footerOf({ answer, busy, failure }) {

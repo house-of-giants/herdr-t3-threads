@@ -228,7 +228,7 @@ test("Remove asks one time, and the options are there for the next install", asy
   assert.deepEqual(changes(), []);
   await click(panel, "remove-yes");
   await click(panel, "turn-on");
-  assert.deepEqual(changes(), [["remove", null, {}], ["install", null, { data: "/srv/t3", url: "https://t3.example.com", detect: false }]]);
+  assert.deepEqual(changes(), [["remove", null, { data: "/srv/t3" }], ["install", null, { data: "/srv/t3", url: "https://t3.example.com", detect: false }]]);
 });
 
 test("Not now shows the list, and the line below it opens the offer again", async () => {
@@ -308,4 +308,155 @@ test("without Python the panel does not start python3 at each tick, but a click 
   assert.deepEqual([herdr.steps.length, herdr.execs.length], [1, 0]);
   await click(panel, "look-again");
   assert.equal(herdr.steps.length, 2);
+});
+
+test("a question for one machine never becomes an action on another one", async () => {
+  herdr.machines = [LOCAL, BOX];
+  herdr.shared["t3-threads"] = { machine: null };
+  answers({ local: machine({ service: service() }), box: machine({ service: service({ data: "/srv/t3" }) }) }, { remove: machine() });
+  const panel = await open();
+  await click(panel, "sidebar-rows");
+  await click(panel, "remove");
+  const old = find(panel.render(), "remove-yes");
+  herdr.shared["t3-threads"] = { machine: "box", data: null, url: null }; // A second panel did this.
+  old.click({}, cx); // Herdr did not draw yet.
+  await settled();
+  assert.deepEqual([changes(), has(panel, "remove-yes")], [[], false]);
+  await tick();
+  await click(panel, "remove");
+  assert.match(said(panel), /Remove the program from box\?/);
+  await click(panel, "remove-yes");
+  assert.deepEqual(changes(), [["remove", "box", { data: "/srv/t3" }]]);
+});
+
+test("the end of a step on one machine does not show as the state of another one", async () => {
+  let end;
+  herdr.machines = [LOCAL, BOX];
+  herdr.shared["t3-threads"] = { machine: null, data: "~/.t3" };
+  answers({ local: machine(), box: machine() }, { install: new Promise(done => { end = () => done(machine({ service: service() })); }) });
+  const panel = await open();
+  find(panel.render(), "turn-on").click({}, cx);
+  herdr.shared["t3-threads"] = { machine: "box", data: "/srv/t3" };
+  end();
+  await settled();
+  await tick();
+  assert.match(said(panel), /"Turn on" installs a small background program on box/);
+  assert.ok(has(panel, "later"), "this is the first offer for box, and not a page that the person opened");
+  assert.deepEqual(herdr.shared["t3-threads"], { machine: "box", data: "/srv/t3" });
+});
+
+test("a late answer of the earlier machine is not the state of the new one", async () => {
+  const looks = {};
+  herdr.machines = [LOCAL, BOX];
+  herdr.shared["t3-threads"] = { machine: null };
+  herdr.install = (_step, on) => new Promise(done => { looks[on ?? "local"] = done; });
+  herdr.answer = threads;
+  const panel = new T3Threads();
+  panel.init({}, cx);
+  const until = async is => { while (!is()) await new Promise(setImmediate); };
+  await until(() => looks.local);
+  panel.setup.choose({ machine: "box" }, cx);
+  looks.local(machine({ service: service({ data: "/srv/local" }) }));
+  await until(() => looks.box);
+  assert.equal(panel.setup.answer, null);
+  looks.box(machine());
+  await settled();
+  assert.match(said(panel), /on box/);
+});
+
+test("the person can change the machine from each state of the program", async () => {
+  for (const state of [{ has_systemd: false, systemd: "no bus" }, { service: service({ kind: "other", path: "~/clone" }) }, { service: service({ kind: "other", path: "~/clone", is_newer: true }) },
+    { service: { kind: "unknown", path: "~/.config/systemd/user/herdr-t3-threads.service" } }]) {
+    reset();
+    herdr.machines = [LOCAL, BOX];
+    herdr.shared["t3-threads"] = { machine: null };
+    answers({ local: machine(state), box: machine() });
+    const panel = await open();
+    if (state.service) await click(panel, "sidebar-rows");
+    await click(panel, "change-machine");
+    await click(panel, "machine-box");
+    assert.ok(has(panel, "turn-on"));
+    assert.deepEqual(changes(), []);
+  }
+});
+
+test("without systemd, the panel can look again after the person started it", async () => {
+  const looks = { local: machine({ has_systemd: false, systemd: "no bus" }) };
+  answers(looks);
+  const panel = await open();
+  looks.local = machine();
+  await click(panel, "look-again");
+  assert.ok(has(panel, "turn-on"));
+});
+
+test("Look again goes on to the offer when T3 Code is there now", async () => {
+  for (const before of [NOTHING, { code: 127, stdout: "", stderr: "" }]) {
+    reset();
+    const looks = { local: before };
+    answers(looks);
+    const panel = await open();
+    looks.local = machine();
+    await click(panel, "look-again");
+    assert.ok(has(panel, "turn-on"), said(panel));
+  }
+});
+
+test("a settings.json with only a machine does not use the directory and the address of another machine", async () => {
+  herdr.machines = [LOCAL, BOX];
+  herdr.shared["t3-threads"] = { machine: null, data: "/srv/local", url: "https://local.example.com" };
+  herdr.settings = '{"machine": "box"}';
+  answers({ box: machine() }, { install: machine({ service: service() }) });
+  await click(await open(), "turn-on");
+  assert.deepEqual([herdr.steps[0], ...changes()], [["look", "box", { data: null }], ["install", "box", { data: "~/.t3", url: null, detect: true }]]);
+});
+
+test("a change of settings.json forgets the answer for the earlier settings", async () => {
+  herdr.settings = '{"machine": "box", "data": "/srv/t3"}';
+  herdr.install = (_step, _on, { data }) => machine({ directories: [{ path: data ?? "~/.t3", runs: true }] });
+  const panel = await open();
+  assert.match(said(panel), /\/srv\/t3/);
+  herdr.settings = '{"machine": "box"}';
+  herdr.execs = [];
+  await tick();
+  assert.deepEqual(herdr.execs.map(([, words]) => JSON.parse(words.slice(3).join("")).input.data), ["~/.t3"], "not one read of the earlier directory");
+  await click(panel, "turn-on");
+  assert.deepEqual(changes(), [["install", "box", { data: "~/.t3", url: null, detect: true }]]);
+});
+
+test("the switch for the session logs stays off after Remove, also in the next window", async () => {
+  answers({ local: machine({ service: service({ detect: false }) }) }, { remove: machine(), install: machine({ service: service() }) });
+  const panel = await open();
+  await click(panel, "sidebar-rows");
+  await click(panel, "remove");
+  await click(panel, "remove-yes");
+  await click(await open(), "turn-on");
+  assert.equal(changes().at(-1)[2].detect, false);
+});
+
+test("after an update that failed, a click tries again", async () => {
+  answers({ local: machine({ service: service({ is_old: true }) }) }, { update: { state: "failed", title: "No permission to write", text: "Your user cannot write this file on this machine.", reason: "" } });
+  const panel = await open();
+  await click(panel, "sidebar-rows");
+  assert.match(said(panel), /cannot write this file on this computer\./);
+  await click(panel, "update");
+  assert.deepEqual(changes(), [["update", null, {}], ["update", null, {}]]);
+});
+
+test("the person can delete the files of a step that did not end", async () => {
+  answers({ local: machine({ is_left: true }) }, { clear: machine() });
+  const panel = await open();
+  await click(panel, "clear");
+  assert.deepEqual([changes(), has(panel, "clear"), has(panel, "turn-on")], [[["clear", null, { data: "~/.t3" }]], false, true]);
+});
+
+test("a directory that the person types next to a service of another person is a choice of the panel", async () => {
+  const strange = { kind: "unknown", path: "~/.config/systemd/user/herdr-t3-threads.service" };
+  herdr.shared["t3-threads"] = { machine: null };
+  herdr.install = (_step, _on, { data }) => machine({ directories: data ? [{ path: data, runs: true }] : [], service: strange });
+  const panel = await open();
+  await click(panel, "other-data");
+  panel.setup.input.type("/srv/t3");
+  panel.setup.input.enter();
+  await settled();
+  assert.deepEqual([changes(), JSON.parse(herdr.execs.at(-1)[1].slice(3).join("")).input.data], [[], "/srv/t3"]);
 });

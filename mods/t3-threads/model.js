@@ -14,7 +14,7 @@ export const STATUS = {
 export const needsYou = thread => thread.status === "needs_you";
 
 /** Tell if a text is the base address of T3 Code in a browser. */
-export const isWebAddress = text => /^https?:\/\/[^/?#\s]+(\/[^?#\s]*)?$/.test(text);
+export const isWebAddress = text => /^https?:\/\/[^/?#\s]+(\/[^?#\s]*)?$/.test(text) && !/\p{C}/u.test(text); // sidebar.py refuses hidden signs too.
 
 /** Read settings.json. A missing file gives the defaults. */
 export function settingsOf(text) {
@@ -146,8 +146,8 @@ export function problemOf({ code, stderr, error }, machine) {
     || (error && /python3/.test(error) && /not found|no such file|not installed/i.test(error));
   if (noPython) return { kind: "python", title: "Python 3 not found", text: `This panel needs Python 3.9 or later on ${machine ?? "this computer"}. Install it there.`, reason: "" };
   const old = /^Python (\d+\.\d+) is too old/m.exec(stderr ?? "");
-  if (old) return { kind: "old", title: "Python is too old", text: `${machine ?? "This computer"} has Python ${old[1]}. This panel needs Python 3.9 or later there.`, reason: "" };
-  if (error && machine) return { kind: "machine", title: `Cannot reach ${machine}`, text: "Check the machine in Herdr.", reason };
+  if (old) return { kind: "old", title: "Python is too old", text: `${machine ?? "This computer"} has Python ${old[1]}. Install Python 3.9 or later there.`, reason: "" };
+  if (error && machine) return { kind: "machine", title: `Cannot reach ${machine}`, text: "Check that the machine is on and that Herdr can connect to it.", reason };
   return { kind: "read", title: "Cannot read T3 Code", text: "The panel tries again every 5 seconds.", reason };
 }
 

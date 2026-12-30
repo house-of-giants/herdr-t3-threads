@@ -7,6 +7,7 @@ The panel sends this file, the other files of the program, and one object with t
            update   replace the files if they are older than the ones of the panel. This installs nothing new
            change   use other options, with the files that are there
            remove   remove the service and the files
+           clear    remove the files that stay after a step that something killed. A service keeps its files
   program  the content of program.json: the version, and the SHA-256 of each file
   data, url, detect  the options of `sidebar.py setup`. `look` uses `data` too
 
@@ -14,6 +15,7 @@ The files go to a new folder below PROGRAM of service.py. Then `current`, a link
 in one step. The service runs `current/sidebar.py`. Thus it never runs a part of a program.
 
 The answer is one JSON line. `state` is `ok`, or `failed` with a `title`, a `text` and a `reason`.
+The panel puts the name of the machine in the place of "this machine".
 """
 import contextlib
 import glob
@@ -31,6 +33,7 @@ import service
 import sidebar
 
 FAILED = "Could not change the sidebar rows"
+STARTS = 15  # Seconds that a new program has to start. After that, the earlier one comes back.
 
 
 class Failed(Exception):
@@ -112,6 +115,11 @@ def directories(data):
     return [{"path": short(path), "runs": real in live} for real, path in found.items()]
 
 
+def is_earlier(owner):
+    """Tell if the first version of the program has the lock. It ran in a tab, and wrote the address of its terminal."""
+    return bool(owner and re.fullmatch(r"t[0-9][0-9a-z]*", owner))
+
+
 def service_here(version):
     """Say what the service is and what its program does now, or give None if there is no service."""
     text = service.unit_text()
@@ -126,7 +134,7 @@ def service_here(version):
     session = sidebar.folder_here()
     saved, owner = sidebar.saved_status(session), sidebar.owner_of(os.path.join(session, "lock"))
     now = saved.get("now") if owner else None
-    if owner and re.fullmatch(r"t[0-9][0-9a-z]*", owner):
+    if is_earlier(owner):
         now = {"state": "error", "title": "An earlier version still runs",
                "text": f"It is in terminal {owner} of Herdr on this machine. Close that terminal. This version then starts by itself."}
     data = options_in(command)["data"]
@@ -137,15 +145,21 @@ def service_here(version):
             "is_old": is_own and (number_of(have) < number_of(version) or bool(owner) and saved.get("program") != os.path.realpath(folder))}
 
 
+def said(error):
+    """Give an error as one line for the panel, which shows no Markdown."""
+    return reader.clean(str(error)).replace("`", "")
+
+
 def look(given):
     try:
         service.check()
         systemd = None
     except SystemExit as error:
-        systemd = str(error)
+        # Without `systemctl`, the message is about the command line, and the panel has its own text.
+        systemd = said(error) if shutil.which("systemctl") else ""
     # `service_here` changes the environment, so it is last.
     return {"state": "ok", "has_systemd": systemd is None, "systemd": systemd, "directories": directories(given.get("data")),
-            "service": service_here(given["program"]["version"])}
+            "is_left": service.unit_text() is None and bool(service.leftovers()), "service": service_here(given["program"]["version"])}
 
 
 def check_files(program, files):
@@ -169,16 +183,19 @@ def is_there(program, files):
 
 
 def point_to(folder):
-    """Let `current` name a folder, in one step. With None, remove it."""
-    if folder is None:
-        if os.path.lexists(current()):
-            os.unlink(current())
-        return
-    new = current() + ".new"
-    if os.path.lexists(new):
-        os.unlink(new)
-    os.symlink(folder, new)
-    os.replace(new, current())
+    """Let `current` name a folder, in one step. `current.old` keeps the earlier name, because the way back must not need space on the disk."""
+    before = os.readlink(current()) if os.path.islink(current()) else None
+    for ending, target in ((".old", before), (".new", folder)):
+        if os.path.lexists(current() + ending):
+            os.unlink(current() + ending)
+        if target:
+            os.symlink(target, current() + ending)
+    os.replace(current() + ".new", current())
+
+
+def point_back():
+    if os.path.lexists(current() + ".old"):
+        os.replace(current() + ".old", current())
 
 
 def put(program, files):
@@ -199,25 +216,32 @@ def put(program, files):
 
 
 def clear_old():
-    """Remove each folder that `current` does not name: earlier versions, and folders of an install that did not end."""
-    root = os.path.dirname(current())
-    with contextlib.suppress(OSError):  # What stays goes away the next time.
-        keep = os.readlink(current()) if os.path.lexists(current()) else None
-        for name in os.listdir(root):
-            if name not in ("current", keep):
-                shutil.rmtree(os.path.join(root, name), ignore_errors=True)
-        if not keep:
-            os.rmdir(root)
+    """Remove what the service does not use: earlier versions, and all files of an install that failed or did not end."""
+    command = service.command_in(service.unit_text() or "")
+    is_used = bool(command) and os.path.dirname(command[1]) == current()
+    keep = ("current", os.path.basename(os.path.realpath(current()))) if is_used else ()
+    for path in service.installed():
+        if os.path.basename(path) not in keep:
+            service.tried(service.delete, [path])  # What stays goes away the next time.
+    service.delete([])
 
 
-def wait_for_read(begin):
-    """Wait a short time for the first read of the new program. `setup` does the same."""
-    session, end = sidebar.folder_here(), time.monotonic() + sidebar.WAIT
+def confirm(begin):
+    """Wait for the first read of the new program. If the program does not start, or if it ends, give an error."""
+    session, end, seen = sidebar.folder_here(), time.monotonic() + STARTS, None
     while time.monotonic() < end:
-        now = sidebar.saved_status(session).get("now") or {}
-        if sidebar.owner_of(os.path.join(session, "lock")) and now.get("since", 0) >= begin and now.get("title") != "Starting":
+        saved, owner = sidebar.saved_status(session), sidebar.owner_of(os.path.join(session, "lock"))
+        now = saved.get("now") or {}
+        # The earlier program can write a status just before systemd ends it. Thus also compare the folder.
+        is_new = now.get("since", 0) >= begin and saved.get("program") == os.path.realpath(current())
+        if is_new and now["title"] == sidebar.CRASHED or seen and not owner:
             break
-        time.sleep(0.1)
+        if owner and (is_new or is_earlier(owner)):  # The service waits for the end of the first version.
+            seen = seen or time.monotonic()
+            if now.get("title") != "Starting" or time.monotonic() > seen + sidebar.WAIT:
+                return
+        time.sleep(0.05)
+    raise Failed("The new program did not start", "It ended at once, so this machine is as it was before.", f"journalctl --user -u {service.NAME} shows why.")
 
 
 def change(given, files):
@@ -229,6 +253,8 @@ def change(given, files):
         raise Failed("Another service has this name", "This panel did not make it, so it does not change it. Rename or remove the file first.", here["path"])
     if given["do"] != "install" and (not here or here["kind"] != "own"):
         return  # Only a click on the button installs something, or takes a service over.
+    if given["do"] == "install" and here and "detect" in given:
+        return  # The panel saw no service, but another window was faster. Its options must stay.
     if given["do"] == "update" and not here["is_old"]:
         return  # Another window was faster.
     if not here and sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock")):
@@ -238,7 +264,6 @@ def change(given, files):
     if given.get("data") and not is_data(os.path.abspath(os.path.expanduser(given["data"]))):
         raise Failed("T3 Code not found", f"There is no T3 Code data in {reader.clean(given['data'])}.", "")
     has_files = given["do"] == "change" or bool(here and here["kind"] == "own" and here["is_newer"]) or is_there(given["program"], files)
-    before = os.readlink(current()) if os.path.islink(current()) else None
     words = with_options(command[3:] if command else [], given)
     new = [sys.executable, os.path.join(current(), "sidebar.py"), "run", *words]
     unit = service.with_command(text, new) if text is not None else service.unit(new, os.environ)
@@ -249,10 +274,9 @@ def change(given, files):
         if not has_files:
             check_files(given["program"], files)
             point_to(put(given["program"], files))
-        service.start(unit, undo=lambda: point_to(before))
+        service.start(unit, undo=(lambda: None) if has_files else point_back, confirm=lambda: confirm(begin))
     finally:
         clear_old()
-    wait_for_read(begin)
 
 
 def do(given, files):
@@ -262,6 +286,11 @@ def do(given, files):
         if service.unit_text() is not None and not service.command_in(service.unit_text()):
             raise Failed("Another service has this name", "This panel did not make it, so it does not remove it.", short(service.unit_path()))
         service.remove()
+        return look(given)
+    if given["do"] == "clear":
+        with service.alone():
+            if service.unit_text() is None:  # Another window can have installed the program in the meantime.
+                service.delete(service.leftovers())
         return look(given)
     service.check()
     with service.alone():
@@ -275,9 +304,9 @@ def main(given, sources):
     except Failed as error:
         answer = dict(zip(("state", "title", "text", "reason"), ("failed", *error.args)))
     except SystemExit as error:
-        answer = {"state": "failed", "title": FAILED, "text": "systemd on this machine gave an error.", "reason": reader.clean(str(error))}
+        answer = {"state": "failed", "title": FAILED, "text": "systemd on this machine gave an error.", "reason": said(error)}
     except PermissionError as error:
-        answer = {"state": "failed", "title": "No permission to write", "text": "Your user on this machine cannot write here. Change that, then try again.",
+        answer = {"state": "failed", "title": "No permission to write", "text": "Your user cannot write this file or folder on this machine. Change its permissions, then try again.",
                   "reason": reader.clean(short(str(error.filename or error)))}
     except OSError as error:
         answer = {"state": "failed", "title": FAILED, "text": "This machine could not write or read a file.", "reason": reader.clean(str(error))}

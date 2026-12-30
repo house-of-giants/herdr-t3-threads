@@ -49,11 +49,11 @@ When there is no list, the panel has a 13px title and a 12px `muted` text: no ac
 
 **The set-up** takes the place of the list. It has 16px at the sides and 12px between its parts. A title is 14px, a text is 12 or 12.5px in `muted`, and a reason from a program is 11px in `dim`. A button is 30px high with 8px corners. The main button has `solid` and `solid_foreground`, and all others have `raised` and a border in `input`. The screens:
 
-- **The offer.** What the rows are, what the button installs and on which machine, **Turn on** and **Not now**. Below that are the options: a switch for the session logs, the machine, the directory of T3 Code and the web address. Each option is one line with its value, and **Change** at the right.
-- **Where is T3 Code?** One card for each machine, with what the panel found there. It shows only if more than one machine can be right, or none.
+- **The offer.** What the rows are, what the button installs and on which machine, **Turn on** and **Not now**. Below that are the options: a switch for the session logs, the machine, the directory of T3 Code and the web address. Each option is one line with its value, and **Change** at the right. If something ended an earlier step, for example a power cut, a line offers to delete its files.
+- **Where is T3 Code?** One card for each machine, with what the panel found there and a chevron, or "In use" at the machine of now. It shows only if more than one machine can be right, or none.
 - **Which T3 Code?** One card for each directory, and a field for another one.
-- **The state.** A `raised` box with what the program does now, the last problem, the same options, **Remove…** and the version. For a program from another folder, it has **Move it into the mod**.
-- **A problem.** T3 Code not found, Python 3 not found, Python is too old, no systemd, or cannot reach the machine. Each one says what to do, and has a button to look again.
+- **The state.** A `raised` box with what the program does now, the last problem, the same options, **Remove…** and the version. For a program from another folder, it has **Use the copy of this mod**. After an update that failed, it has **Update the program**. The button that confirms a remove has its text in `blocked`.
+- **A problem.** T3 Code not found, Python 3 not found, Python is too old, no systemd, or cannot reach the machine. Each one says what to do, and has a button to look again and a way to choose another machine.
 
 ## How it behaves
 
@@ -86,11 +86,12 @@ In the set-up:
 - Nothing installs before a click, and `herdr-app check` starts no program.
 - The panel asks each machine that Herdr has. If exactly one has T3 Code, it takes that one. If a machine does not answer, it asks again the next time. It never chooses between two machines or two directories.
 - A click on **Turn on** puts the files in a new folder on the machine with T3 Code, changes one link to it, and starts the service. A second click, or a click in another window, waits and then finds nothing to do.
-- If a step fails, the unit file and the link go back to what they were, and the earlier program continues. The panel shows the first error.
+- If a step fails, the unit file and the link go back to what they were, and the earlier program continues. A new program that ends before its first read is such a failure too. The panel shows the first error.
 - When the panel opens and the installed program is older than the mod, it replaces the files and starts the program again, one time. A newer program stays.
 - A service from another folder shows its options. It changes only after a click. Then only the path of the program in the unit file changes.
-- **Remove…** asks one time. Then the service, its unit file and the files of the program are gone. The records of the threads stay.
-- The choices stay after a restart of Herdr. A `settings.json` comes before them.
+- **Remove…** asks one time. Then the service, its unit file and the files of the program are gone. The records of the threads stay, and so do all files that the panel did not make, for example a clone in the same folder.
+- The choices stay after a restart of Herdr. A `settings.json` comes before them. A directory and a web address belong to one machine, and the panel never uses them for another one.
+- If a second panel or `settings.json` changes the machine, open questions go away. A click on a button of the earlier machine does nothing.
 
 In both:
 
@@ -103,7 +104,7 @@ One folder, `mods/t3-threads`. It is a valid mod by itself.
 
 - `sidebar.py` is the program for the sidebar, and its commands. It uses two calls of herdr-core, `terminal.list` and `terminal.run`. The socket is in `HC_TERMINAL_SOCKET`, or else in `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`.
 - `service.py` writes the unit file for systemd, starts the service, and removes both.
-- `install.py` does the steps of the panel on the machine with T3 Code: look, install, update, change and remove. It answers with one JSON line.
+- `install.py` does the steps of the panel on the machine with T3 Code: look, install, update, change, remove and clear. It answers with one JSON line.
 - `program.json` has the version of the program and the SHA-256 of each file. `test/program_json.py` writes it.
 - `threads.py` has the rule that puts a thread below an agent. The sidebar and the panel both use it.
 - `reader.py` reads the T3 Code database in read-only mode and has the rule for the status.
@@ -122,7 +123,7 @@ The program and the tab each have a lock (`flock`) in one folder, with the addre
 
 The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. The input has the source of the Python files that it needs, so it also runs on another machine without a copy. It goes in parts, because Linux takes at most 128 KiB in one argument. Only terminals of Hermes give their command line.
 
-For the set-up, the input also has `install.py` and all files that it installs, about 110 KB. They go to `~/.local/share/herdr-t3-threads/<version>-<random>/`. The link `current` in the same folder names the one in use, and the unit file has the path of that link. A lock (`flock`) lets only one set-up run at a time.
+For the set-up, the input also has `install.py` and all files that it installs, about 130 KB. They go to `~/.local/share/herdr-t3-threads/<version>-<random>/`. The link `current` in the same folder names the one in use, and the unit file has the path of that link. A lock (`flock`) lets only one set-up run at a time.
 
 The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads/<thread id>.json`, with a terminal or with an agent session. If there is no record, it comes from a file with the same form in the folder `found`, which `finder.py` writes. A terminal matches only if it has the start time that is in the record. A session matches only if exactly one terminal has it. If the terminal is a helper, its `parent` leads to the agent that Herdr lists.
 
@@ -152,6 +153,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - A save of any file in the folder of the mod loads the panel again. Keep choices in `setShared`, and not in a file there.
 - A link cannot change its target in one step. Make a new link beside it, and then rename it over the old one.
 - systemd keeps the unit file that it read. After you put an old file back, run `daemon-reload` again.
+- A way back must not need space on the disk. Write the copy of the old file before the change, and only rename it after an error.
 - T3 Code has no file that names its data directory. A program that runs has its database open, and `/proc/<pid>/fd` shows that on Linux.
 - Titles are text from other programs. Remove control sequences before a title goes to a terminal.
 - `on_size_change` gives pixels of the window. Divide them by `settings().zoom`.

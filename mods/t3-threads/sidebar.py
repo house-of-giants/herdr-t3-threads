@@ -50,6 +50,7 @@ import threads
 POLL = 5  # Seconds between two reads.
 OLD = 12  # Seconds after which the last good answer is too old to show.
 ANSWER = 3  # Seconds to wait for an answer of herdr-core.
+CRASHED = "The program had an error and ended"
 WAIT = 5  # Seconds that `setup` waits for the first read.
 LOOK = 1  # Seconds between two looks of the tab at the status.
 ENDING = 1  # Seconds to wait for the end of a row. herdr-core needs half a second if a program ignores its signal.
@@ -761,7 +762,7 @@ def serve(options, folder):
             wait_for_old_rows(core, status, lock, folder)
             run(core, sidebar, status, options, folder, lock, found)
     except Exception as error:
-        status.show("error", "The program had an error and ended", f"{type(error).__name__}: {reader.clean(str(error))}")
+        status.show("error", CRASHED, f"{type(error).__name__}: {reader.clean(str(error))}")
         raise
     finally:
         sidebar.clear()
