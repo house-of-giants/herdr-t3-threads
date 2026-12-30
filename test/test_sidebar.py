@@ -570,7 +570,8 @@ class Moves(SidebarTest):
                 time.sleep(0.5)
                 self.assertLessEqual(starts() - before, (time.monotonic() - begin) / 0.05 + 1, "one try for each read")
                 self.core.row_argv, self.core.is_late = None, False
-                self.until({"a": ("a", tab, "working")}, self.rows)
+                # The name can be `a-2` while the last failed start still ends.
+                self.until({"a": (tab, "working")}, lambda: {thread_id: row[1:] for thread_id, row in self.rows().items()})
                 self.until(("T3 threads", "idle"), self.title)
                 self.program.kill()
                 self.core.kill(tab)
@@ -700,8 +701,9 @@ class Ends(SidebarTest):
 
 
     def test_a_removed_folder_ends_the_program_because_a_second_one_can_start(self):
-        tab = self.core.live[self.tab]
-        shutil.rmtree(os.path.dirname(self.folder))
+        tab, folder = self.core.live[self.tab], os.path.dirname(self.folder)
+        os.rename(folder, folder + ".gone")  # In one step, because the program can write there now.
+        shutil.rmtree(folder + ".gone", ignore_errors=True)
         self.assertEqual((self.program.wait(5), tab.program.wait(5)), (1, 1))
         self.until({}, self.rows)
         for said in (self.program.stdout.read(), tab.output.decode()):

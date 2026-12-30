@@ -104,13 +104,14 @@ class Output(unittest.TestCase):
         for command in (f"{start} | jq -r .reply", f"({start}) | jq -r .reply", f"{{ {start}; }} |& jq -r .reply", f"bash -c '{start}' | jq -r .reply",
                         f'result=$({start})\njq -r .reply <<< "$result"', f'result=`{start}`; echo "$result" | jq -r .reply', f'echo "$({start} | jq -r .reply)"',
                         f"{start} > r.json; jq -r .reply r.json", f"{start} 1>>r.json; cat r.json", f"{start} &> r.json; cat r.json", f"{{ {start}; }} > r.json; cat r.json",
-                        f"{start}>r.json; cat r.json", f'{START} --json --wait "Check it">>r.json; cat r.json', f'{start} > "$(date +%F).json"; cat *.json', f"{start} >& r.json; cat r.json"):
+                        f"{start}>r.json; cat r.json", f'{START} --json --wait "Check it">>r.json; cat r.json', f'{start} > "$(date +%F).json"; cat *.json', f"{start} >& r.json; cat r.json",
+                        f"exec 3> r.json; {start} >&3; cat r.json", f"exec 12> r.json; {start} >&12; cat r.json"):
             for given in (command, in_codex(command)):
                 for reply in (json.dumps({"threadId": B}), f"Thread {B}"):
                     with self.subTest(given, reply=reply):
                         self.assertEqual(self.ids(given, reply), set())
         for command in (f'{START} --wait "$(head -5 brief.md | tail -1)"', f"{START} --wait 2>&1; echo $?", f"{START} --wait 2> errors || true", f"id=$(date); {START} --wait", f"({START} --wait)",
-                        't3 thread start --wait . "> The button freezes.\nFind the cause."', f'{START} --wait && echo ">>> finished"', f"{START} --wait 2>>errors; echo done >&2", f"{START} --wait 'a>b' \\> c"):
+                        't3 thread start --wait . "> The button freezes.\nFind the cause."', f'{START} --wait && echo ">>> finished"', f"{START} --wait 2>>errors; echo done >&2; exec 3>&-", f"{START} --wait 'a>b' \\> c"):
             with self.subTest(command):
                 self.assertEqual(self.ids(command, f"Thread {A}\nThread {B}"), {A})
 

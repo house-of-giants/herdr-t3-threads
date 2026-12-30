@@ -50,6 +50,8 @@ import threads
 POLL = 5  # Seconds between two reads.
 OLD = 12  # Seconds after which the last good answer is too old to show.
 ANSWER = 3  # Seconds to wait for an answer of herdr-core.
+CRASHED = "The program had an error and ended"
+STARTING, WAITING = "Starting", "Waiting for old rows"
 WAIT = 5  # Seconds that `setup` waits for the first read.
 LOOK = 1  # Seconds between two looks of the tab at the status.
 ENDING = 1  # Seconds to wait for the end of a row. herdr-core needs half a second if a program ignores its signal.
@@ -65,6 +67,7 @@ ROW = 'exec 4<>"$1" 3<"$1" 4>&- 5<>"$2"; stty -echo -icanon -ixon; "$3" </dev/tt
 # Ubuntu 26.04 has two programs. `gnucat` needs about a tenth of the memory of its `cat`.
 CAT = shutil.which("gnucat") or "cat"
 PROGRAM, LABEL = "T3 thread", "t3-threads"  # The name of the program of a row, and the label of its terminal.
+HERE = os.path.dirname(os.path.realpath(__file__)) if "__file__" in globals() else None  # The panel has no file for its source.
 FOCUS_REPORTS, FOCUS = "\x1b[?1004h", b"\x1b[I"
 
 NAME_LENGTH = 32  # The limit of herdr-core.
@@ -453,7 +456,7 @@ class Sidebar:
 def problem_of(document):
     """Give the reason why there are no rows, as (state of the T3 agent, title, text), or None."""
     if document["state"] == "not_found":
-        return "error", "T3 Code not found", f"There is no T3 Code data in {reader.clean(document['data'])}. Use --data to name the directory."
+        return "error", "T3 Code not found", f"There is no T3 Code data in {reader.clean(document['data'])}. Give its directory in the panel, or with --data."
     if document["state"] == "unsupported":
         version = f"T3 Code {document['version']}" if document.get("version") else "this T3 Code version"
         return "error", "T3 Code version not supported", f"This program cannot read the data of {version}: {document['reason']}. Look for an update."
@@ -520,6 +523,11 @@ def owner_of(path):
     return None
 
 
+def process_here():
+    """Give the name of this process for its lock and its status."""
+    return f"process {os.getpid()}"
+
+
 def folder_here():
     """Give the folder of this Herdr session. It has the two locks, the status and the pipes.
 
@@ -537,12 +545,22 @@ def saved_status(folder):
         return {}
 
 
+def has_read(now):
+    """Tell if a program had a complete read of T3 Code before it gave this status."""
+    return now["state"] != "error" and now["title"] not in (STARTING, WAITING)
+
+
 class Status:
     """What the program does now, and its last problem. The commands `status` and `tab` read it from a file."""
 
     def __init__(self, folder):
-        self.folder, self.now, self.problem = folder, None, saved_status(folder).get("problem")
-        self.show("idle", "Starting", "The first read is not complete.")
+        saved = saved_status(folder)
+        self.folder, self.now, self.problem = folder, None, saved.get("problem")
+        self.worked = saved.get("worked")  # The folder of the last program that had a complete read. An error does not change it.
+        self.starts()
+
+    def starts(self):
+        self.show("idle", STARTING, "The first read is not complete.")
 
     def show(self, state, title, text, hint=""):
         now = {"state": state, "title": title, "text": text, "hint": hint}
@@ -551,11 +569,14 @@ class Status:
         self.now, stamped = now, {**now, "since": time.time()}
         if state != "idle":
             self.problem = stamped
+        if has_read(now):
+            self.worked = HERE
         print(f"{title}: {text}", flush=True)
         path = os.path.join(self.folder, "status.json")
+        about = {"program": HERE, "process": process_here(), "worked": self.worked}
         try:
             with open(path + ".new", "w", encoding="utf-8") as file:
-                json.dump({"now": stamped, "problem": self.problem}, file)
+                json.dump({"now": stamped, "problem": self.problem, **about}, file)
             os.replace(path + ".new", path)
         except OSError:
             self.now = None  # The disk can be full. The next read tries again.
@@ -564,7 +585,7 @@ class Status:
 def current(folder):
     """Give the status of the program and its last problem. The file stays after the end of the program, but the lock does not."""
     saved, owner = saved_status(folder), owner_of(os.path.join(folder, "lock"))
-    now = saved.get("now") or {"state": "idle", "title": "Starting", "text": ""}
+    now = saved.get("now") or {"state": "idle", "title": STARTING, "text": ""}
     if owner is None:
         text = f"To start it in the background: {command_of('setup')}"
         if os.path.exists(service.unit_path()):
@@ -607,7 +628,7 @@ def wait_for_old_rows(core, status, lock, folder):
         except (CoreError, OSError) as error:
             problem = failure_of(error)
         else:
-            problem = "idle", "Waiting for old rows", "Herdr still has rows of an earlier program."
+            problem = "idle", WAITING, "Herdr still has rows of an earlier program."
             if earlier:
                 problem = earlier_version(earlier)
         is_long = time.monotonic() - start > 2 * ENDING
@@ -746,7 +767,7 @@ def run(core, sidebar, status, options, folder, lock, finder):
 
 def serve(options, folder):
     """Be the program that has the rows."""
-    lock = Lock(os.path.join(folder, "lock"), f"process {os.getpid()}",
+    lock = Lock(os.path.join(folder, "lock"), process_here(),
                 f"The program already runs. To see what it does: {command_of('status')}")
     for name in os.listdir(folder):
         if name.startswith("pipes-"):
@@ -758,9 +779,10 @@ def serve(options, folder):
     try:
         with Keys():
             wait_for_old_rows(core, status, lock, folder)
+            status.starts()  # The set-up must see that the wait is over, but the read is not.
             run(core, sidebar, status, options, folder, lock, found)
     except Exception as error:
-        status.show("error", "The program had an error and ended", f"{type(error).__name__}: {reader.clean(str(error))}")
+        status.show("error", CRASHED, f"{type(error).__name__}: {reader.clean(str(error))}")
         raise
     finally:
         sidebar.clear()
@@ -848,7 +870,7 @@ def setup(options, folder):
     while time.monotonic() < end:
         now, _ = current(folder)
         # A program from before this set-up can leave an old status for a moment.
-        if now["title"] not in ("Starting", "The program does not run") and now.get("since", begin) >= begin:
+        if now["title"] not in (STARTING, "The program does not run") and now.get("since", begin) >= begin:
             break
         time.sleep(0.1)
     print(f"The program starts now and after each login. To stop and remove it: {command_of('remove')}\n")
@@ -883,7 +905,10 @@ def main():
     for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(ending, lambda *_: sys.exit(0))
     if options.command == "remove":
-        return service.remove()
+        path = service.unit_path()
+        if not service.remove():
+            sys.exit(f"There is no {path}, so there is nothing to remove.")
+        return print(f"The program stopped. Removed {path}")
     if options.command == "status":
         service.use_environment()  # A shell outside Herdr must find the program too.
     folder = folder_here()

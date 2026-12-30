@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerOf, certain, groupsOf, labelOf, linkOf, messageOf, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "../mods/t3-threads/model.js";
+import { answerOf, certain, groupsOf, isWebAddress, labelOf, linkOf, messageOf, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "../mods/t3-threads/model.js";
 
 const thread = (id, agent = null, status = "working") => ({ id, status, agent });
 /** Give the groups as [[key, [thread id]]]. */
@@ -79,6 +79,8 @@ test("without the app, a click has no address while T3 Code does not run", () =>
 test("settings have defaults, and an error names the problem", () => {
   const defaults = { machine: null, data: null, url: null };
   assert.deepEqual(settingsOf(null), { settings: defaults, error: null });
+  assert.equal(isWebAddress("https://t3.example.com/a"), true);
+  assert.equal(isWebAddress("https://t3\u200b.example.com"), false, "sidebar.py refuses a sign that nobody sees");
   assert.deepEqual(settingsOf('{"machine": " box ", "data": ""}'), { settings: { ...defaults, machine: "box" }, error: null });
   for (const [text, word] of [["{", /JSON/], ["[]", /object/], ['{"machin": "box"}', /machin/], ['{"data": 3}', /data/], ['{"url": "t3.example.com"}', /http/],
     ['{"url": "https://t3.example.com/?tab=1"}', /url/], ['{"url": "https://t3.example.com/#top"}', /url/], ['{"url": "https://?a"}', /url/], ['{"toString": "x"}', /toString/]]) {

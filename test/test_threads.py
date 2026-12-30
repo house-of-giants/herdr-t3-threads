@@ -94,7 +94,10 @@ class Program(ReaderTest):
         with open(os.path.join(MOD, "main.js"), encoding="utf-8") as file:
             text = file.read()
         names = json.loads(re.search(r"const SOURCES = (\[.*\]);", text)[1])
-        run = re.search(r"const RUN = `(.*?)`;", text, re.DOTALL)[1]
+        with open(os.path.join(MOD, "run.js"), encoding="utf-8") as file:
+            text = file.read()
+        load, read = (re.search(rf"const {name} = `(.*?)`;", text, re.DOTALL)[1] for name in ("LOAD", "READ"))
+        run = read.replace("${LOAD}", load)
         self.t3.thread("a", "running")
         given = {"sources": [[name, open_text(name)] for name in names], "input": {"terminals": []}}
         result = subprocess.run([sys.executable, "-I", "-c", run, json.dumps(given)], capture_output=True, text=True,
