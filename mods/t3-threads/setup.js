@@ -192,7 +192,7 @@ export class Setup {
         this.settle();
         if (machine !== this.machine()) return; // This answer is not for the machine that shows now.
         if (answer.state === "ok") {
-          if (step === "remove") this.keep(service);
+          if (step === "remove" && service) this.keep(service);
           this.answer = answer;
           this.lookedAt = Date.now();
           if (step === "install") this.page = "details";
@@ -492,7 +492,7 @@ export class Setup {
       this.field === "data" ? this.typing(t, `Directory of T3 Code on ${machine}`, "Use it", cx => { this.field = null; this.update(cx); })
         : this.text(t, "Start T3 Code and look again, or type the directory where it keeps its data."),
       this.field === "data" ? null : h_flex().flex_none().gap(8)
-        .child(this.button(t, "look-again", "Look again", cx => { if (typed) this.save({ data: null }); this.read(cx, true); }, { isMain: true }))
+        .child(this.button(t, "look-again", "Look again", cx => { if (typed) this.save({ data: null }); this.update(cx); this.read(cx, true); }, { isMain: true }))
         .child(this.button(t, "other-data", "Type the directory", cx => this.edit("data", typed, cx))),
       this.failed(t),
       this.otherMachine(t),

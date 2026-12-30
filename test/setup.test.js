@@ -650,3 +650,55 @@ test("an error of a step on one machine does not show on another one", async () 
   assert.equal(panel.setup.failure, null);
   assert.ok(has(panel, "turn-on"));
 });
+
+test("after a new directory from a second panel, no thread of the earlier directory shows or opens", async () => {
+  const link = "https://t3.example.com", two = ["/srv/one", "/srv/two"].map(path => ({ path, runs: true }));
+  herdr.shared["t3-threads"] = { machine: null, data: "/srv/one", url: link };
+  herdr.install = () => machine({ directories: two });
+  const panel = await open();
+  herdr.shared["t3-threads"] = { ...herdr.shared["t3-threads"], later: true };
+  const old = find(panel.render(), "thread-a");
+  herdr.shared["t3-threads"] = { machine: null, data: "/srv/two", url: link, later: false };
+  old.click({}, cx); // Herdr did not draw yet.
+  assert.deepEqual([has(panel, "thread-a"), herdr.opened], [false, []]);
+  assert.match(said(panel), /Reading T3 Code/);
+  await tick();
+  await click(panel, "later");
+  await click(panel, "thread-a");
+  assert.deepEqual(herdr.opened, [`${link}/env-1/a`]);
+});
+
+test("Remove from an old draw ends well, also if the answer went away before the click", async () => {
+  herdr.machines = [LOCAL, BOX];
+  herdr.shared["t3-threads"] = { machine: null };
+  answers({ local: machine({ service: service() }), box: machine() }, { remove: machine() });
+  const panel = await open();
+  await click(panel, "sidebar-rows");
+  await click(panel, "remove");
+  const old = find(panel.render(), "remove-yes");
+  for (const name of ["box", null]) {
+    herdr.shared["t3-threads"] = { machine: name, data: null, url: null };
+    panel.render();
+  }
+  old.click({}, cx); // Herdr did not draw yet.
+  await settled();
+  assert.deepEqual([changes(), panel.setup.failure], [[["remove", null, { data: null }]], null]);
+  assert.ok(has(panel, "turn-on"));
+});
+
+test("after Look again, the next click works also before the answer", async () => {
+  herdr.shared["t3-threads"] = { machine: null, data: "/srv/none" };
+  herdr.install = () => machine({ directories: [] });
+  const panel = await open();
+  const { waits, until } = waiting();
+  let shown = panel.render();
+  const draws = herdr.draws;
+  find(shown, "look-again").click({}, cx);
+  if (herdr.draws > draws) shown = panel.render(); // Herdr draws only after a change that the panel told it.
+  find(shown, "other-data").click({}, cx);
+  assert.ok(has(panel, "apply"));
+  await until(1);
+  herdr.install = () => machine({ directories: [] });
+  waits[0].done(machine({ directories: [] }));
+  await settled();
+});

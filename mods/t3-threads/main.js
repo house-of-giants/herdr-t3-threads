@@ -104,6 +104,12 @@ export default class T3Threads extends View {
     }
   }
 
+  /** Tell if the last read was for the machine and the directory of now. A second panel can change them before the next read. */
+  isCurrent() {
+    const place = this.setup.place();
+    return place?.machine === this.settings.machine && place.data === this.settings.data;
+  }
+
   warning() {
     return warningOf({ document: this.document, problem: this.problem, age: Date.now() - this.readAt });
   }
@@ -118,7 +124,7 @@ export default class T3Threads extends View {
   }
 
   open(thread, cx) {
-    if (this.document?.state !== "ok") return; // The list of this thread is gone, but Herdr did not draw yet.
+    if (this.document?.state !== "ok" || !this.isCurrent()) return; // The list of this thread is gone, but Herdr did not draw yet.
     const link = linkOf(thread, this.document, this.settings);
     if (!link) {
       notify({ title: "T3 Code is not running", body: "Start T3 Code, then click the thread again.", level: "error" });
@@ -213,10 +219,11 @@ export default class T3Threads extends View {
 
   render() {
     const t = theme();
-    const threads = this.document?.state === "ok" ? this.document.threads : [];
+    const { document, problem } = this.isCurrent() ? this : { document: null, problem: null };
+    const threads = document?.state === "ok" ? document.threads : [];
     const asked = this.settingsError ? null : this.setup.screen();
-    const screen = asked === "problem" && this.document && !this.setup.page ? null : asked; // The list is there without install.py too.
-    const message = screen ? null : messageOf({ document: this.document, problem: this.problem, settingsError: this.settingsError, machine: this.settings.machine, rows: threads.length, hasFile: Boolean(this.setup.file) });
+    const screen = asked === "problem" && document && !this.setup.page ? null : asked; // The list is there without install.py too.
+    const message = screen ? null : messageOf({ document, problem, settingsError: this.settingsError, machine: this.settings.machine, rows: threads.length, hasFile: Boolean(this.setup.file) });
     const warning = message || screen ? null : this.warning();
     const folded = folds();
     const groups = message || screen ? [] : groupsOf(threads, agents(), this.settings.machine);
@@ -233,7 +240,7 @@ export default class T3Threads extends View {
         .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).whitespace_normal().child(warning ?? ""))))
       .child(screen ? this.setup.render(t, screen) : message ? this.message(t, message).flex_1()
         : v_flex().id("list").flex_1().min_h(0).px(8).pb(8).gap(6).overflow_y_scrollbar()
-          .when(Boolean(this.problem && warning), el => el.opacity(0.7))
+          .when(Boolean(problem && warning), el => el.opacity(0.7))
           .children(groups.map(group => this.group(t, group, folded.has(group.key)))))
       .children([screen || this.settingsError ? null : this.setup.footer(t)].filter(Boolean));
   }
