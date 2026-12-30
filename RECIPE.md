@@ -91,7 +91,7 @@ In the set-up:
 - A service from another folder shows its options. It changes only after a click. Then only the path of the program in the unit file changes.
 - **Remove…** asks one time. Then the service, its unit file and the files of the program are gone. The records of the threads stay, and so do all files that the panel did not make, for example a clone in the same folder.
 - The choices stay after a restart of Herdr. A `settings.json` comes before them. A directory and a web address belong to one machine, and the panel never uses them for another one.
-- If a second panel or `settings.json` changes the machine, open questions go away. A click on a button of the earlier machine does nothing.
+- If a second panel or `settings.json` changes the machine or the directory, the earlier answer and open questions go away. A click on a button of the earlier choice does nothing.
 
 In both:
 
@@ -119,7 +119,7 @@ One folder, `mods/t3-threads`. It is a valid mod by itself.
 
 A row is `terminal.run` with the agent as `parent`, `no_notify`, `rm` and the label `t3-threads=<thread id>`. Its program is `cat` on a named pipe (`gnucat` where it exists, because the `cat` of Ubuntu 26.04 needs ten times the memory). Only `sidebar.py` has the other end of the pipe, so the system ends the rows when that program ends.
 
-The program and the tab each have a lock (`flock`) in one folder, with the address of the tab in the second one. The program reads that lock to find the tab. The name of the folder comes from the socket of herdr-core, so two programs for one socket always share the lock. The locks go away with their programs, also after `kill -9`. The status is a small JSON file in the same folder.
+The program and the tab each have a lock (`flock`) in one folder, with the address of the tab in the second one. The program reads that lock to find the tab. The name of the folder comes from the socket of herdr-core, so two programs for one socket always share the lock. The locks go away with their programs, also after `kill -9`. The status is a small JSON file in the same folder. It names the process that wrote it, so the set-up never takes a status of the earlier process for one of the new process. It also names the last program that had a complete read, because a failed update must go back to that one.
 
 The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. The input has the source of the Python files that it needs, so it also runs on another machine without a copy. It goes in parts, because Linux takes at most 128 KiB in one argument. Only terminals of Hermes give their command line.
 

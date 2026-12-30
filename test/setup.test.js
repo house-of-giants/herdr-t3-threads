@@ -495,3 +495,158 @@ test("a directory that the person types next to a service of another person is a
   await settled();
   assert.deepEqual([changes(), JSON.parse(herdr.execs.at(-1)[1].slice(3).join("")).input.data], [[], "/srv/t3"]);
 });
+
+/** Let each call of install.py wait for its answer. `until` waits for the next call. */
+const waiting = () => {
+  const waits = [];
+  herdr.install = step => new Promise(done => waits.push({ step, done }));
+  return { waits, until: async count => { while (waits.length < count) await new Promise(setImmediate); }, turn: async () => { for (let count = 0; count < 20; count++) await new Promise(setImmediate); } };
+};
+
+test("a look from before the end of a step does not replace the result of that step", async () => {
+  const on = machine({ service: service() }), off = machine(), changed = machine({ service: service({ detect: false }) }), old = machine({ service: service({ is_old: true }) });
+  for (const [step, before, after, start] of [["remove", on, off, panel => panel.setup.run("remove", {}, cx)], ["install", off, on, panel => panel.setup.install(cx)],
+    ["change", on, changed, panel => panel.setup.run("change", { detect: false }, cx)], ["update", old, on, panel => panel.setup.run("update", {}, cx)]]) {
+    for (const isDuring of [false, true]) {
+      reset();
+      herdr.shared["t3-threads"] = { machine: null };
+      herdr.install = () => before;
+      const panel = await open(), shown = panel.setup.answer;
+      const { waits, until, turn } = waiting();
+      panel.read(cx, true);
+      await until(1);
+      start(panel);
+      await until(2);
+      if (isDuring) {
+        panel.read(cx, true);
+        await turn();
+        waits[0].done(before);
+        await until(3);
+        assert.equal(panel.setup.answer, shown, "a look that ends during a step changes nothing");
+      }
+      assert.deepEqual(waits.map(each => each.step), ["look", step, ...isDuring ? ["look"] : []]);
+      waits[1].done(after);
+      await turn();
+      waits[isDuring ? 2 : 0].done(before);
+      await turn();
+      assert.deepEqual(panel.setup.answer, after, `${step}, ${isDuring ? "a look during it" : "a look before it"}`);
+      herdr.install = () => after;
+      for (const each of waits) each.done(after);
+      await settled();
+    }
+  }
+});
+
+test("Remove keeps the options if a second panel shows another machine for a moment", async () => {
+  herdr.machines = [LOCAL, BOX];
+  herdr.shared["t3-threads"] = { machine: null };
+  answers({ local: machine({ service: service({ data: "/srv/t3", detect: false }) }), box: machine() });
+  const panel = await open();
+  await click(panel, "sidebar-rows");
+  await click(panel, "remove");
+  const { waits, until } = waiting();
+  find(panel.render(), "remove-yes").click({}, cx);
+  await until(1);
+  for (const name of ["box", null]) {
+    herdr.shared["t3-threads"] = { machine: name, data: null, url: null };
+    panel.render();
+  }
+  herdr.install = () => machine();
+  waits[0].done(machine());
+  await settled();
+  assert.doesNotMatch(said(panel), /Could not change/);
+  assert.deepEqual(herdr.shared["t3-threads"], { machine: null, data: "/srv/t3", url: null, detect: false, later: false });
+});
+
+test("a new directory from a second panel removes the answer for the earlier one", async () => {
+  herdr.shared["t3-threads"] = { machine: null, data: "/srv/one" };
+  herdr.install = (_step, _on, { data }) => machine({ directories: data === "/srv/one" ? [{ path: data, runs: true }] : [] });
+  const panel = await open();
+  assert.ok(has(panel, "turn-on"));
+  const old = find(panel.render(), "turn-on");
+  herdr.shared["t3-threads"] = { machine: null, data: "/srv/two" };
+  old.click({}, cx); // Herdr did not draw yet.
+  assert.deepEqual([has(panel, "turn-on"), changes()], [false, []]);
+  await tick();
+  assert.match(said(panel), /There is no T3 Code data in \/srv\/two/);
+});
+
+test("the own choice of a directory keeps the screen until the next answer", async () => {
+  const both = [{ path: "~/.t3", runs: true }, { path: "~/data/t3", runs: true }];
+  herdr.shared["t3-threads"] = { machine: null };
+  herdr.install = () => machine({ directories: both });
+  const panel = await open();
+  const { waits, until } = waiting();
+  find(panel.render(), "data-~/data/t3").click({}, cx);
+  await until(1);
+  assert.ok(has(panel, "turn-on"), said(panel));
+  herdr.install = () => machine({ directories: [both[1]] });
+  waits[0].done(machine({ directories: [both[1]] }));
+  await settled();
+  assert.ok(has(panel, "turn-on"));
+});
+
+test("Remove shows its result at once, also with a directory", async () => {
+  herdr.shared["t3-threads"] = { machine: null };
+  herdr.install = () => machine({ service: service({ data: "/srv/t3" }) });
+  const panel = await open();
+  const { waits, until, turn } = waiting(), after = machine({ directories: [{ path: "/srv/t3", runs: true }] });
+  panel.setup.run("remove", {}, cx);
+  await until(1);
+  waits[0].done(after);
+  await until(2); // The next look did not end yet.
+  await turn();
+  assert.deepEqual([panel.setup.answer, has(panel, "turn-on")], [after, true]);
+  herdr.install = () => after;
+  waits[1].done(after);
+  await settled();
+});
+
+test("a new directory during a step does not hide the error of that step", async () => {
+  for (const choose of [panel => { panel.setup.input.type("/srv/two"); panel.setup.input.enter(); }, () => { herdr.shared["t3-threads"] = { machine: null, data: "/srv/two" }; }]) {
+    reset();
+    herdr.shared["t3-threads"] = { machine: null };
+    herdr.install = () => machine();
+    const panel = await open();
+    await click(panel, "change-data");
+    const { waits, until } = waiting();
+    find(panel.render(), "turn-on").click({}, cx);
+    await until(1);
+    choose(panel);
+    panel.render();
+    herdr.install = () => machine();
+    waits[0].done({ state: "failed", title: "No permission to write", text: "Change it.", reason: "" });
+    await settled();
+    assert.match(said(panel), /No permission to write/);
+  }
+});
+
+test("the choice of another machine removes the answer of the earlier one at once", async () => {
+  herdr.machines = [LOCAL, BOX];
+  herdr.shared["t3-threads"] = { machine: null };
+  answers({ local: machine({ service: service() }), box: machine() });
+  const panel = await open();
+  const { waits, until } = waiting();
+  panel.setup.choose({ machine: "box" }, cx);
+  assert.equal(panel.setup.answer, null);
+  await until(1);
+  herdr.install = () => machine();
+  waits[0].done(machine());
+  await settled();
+});
+
+test("an error of a step on one machine does not show on another one", async () => {
+  herdr.machines = [LOCAL, BOX];
+  herdr.shared["t3-threads"] = { machine: null };
+  answers({ local: machine(), box: machine() });
+  const panel = await open();
+  const { waits, until } = waiting();
+  find(panel.render(), "turn-on").click({}, cx);
+  await until(1);
+  herdr.shared["t3-threads"] = { machine: "box" };
+  herdr.install = () => machine();
+  waits[0].done({ code: 1, stdout: "", stderr: "broken" });
+  await settled();
+  assert.equal(panel.setup.failure, null);
+  assert.ok(has(panel, "turn-on"));
+});

@@ -52,6 +52,31 @@ if '__file__' in globals():
         return good(*given, **more)
 """
 SHORT = SET_UP.replace("sys.exit(module.main", "module.STARTS = 1; sys.exit(module.main")
+# With `--no-detect`, it needs half a second between its lock and its first status, and then its first read ends it.
+NEEDS_LOGS = version("9.0.0", threads="""
+if '__file__' in globals():
+    import sys, tempfile, time
+    if '--no-detect' in sys.argv:
+        read, make = None, tempfile.mkdtemp
+        tempfile.mkdtemp = lambda **given: time.sleep(0.5) or make(**given)
+""")
+# While the file `bad` is there, its reads have an error.
+MOODY = """
+if '__file__' in globals():
+    import os
+    good = read
+    def read(*given, **more):
+        found = good(*given, **more)
+        return {**found, 'state': 'unsupported', 'reason': 'broken'} if os.path.exists(os.path.expanduser('~/bad')) else found
+"""
+# The status of a program from before it had these two keys.
+BEFORE = """
+if '__file__' in globals():
+    dump = json.dump
+    json.dump = lambda what, file, **more: dump({key: each for key, each in what.items() if key not in ('process', 'worked')}, file, **more)
+"""
+KILLED = SET_UP.replace("sys.exit(module.main", "import os\nmodule.clear_old = lambda: os.kill(os.getpid(), 9)\nsys.exit(module.main")  # After a good update.
+LATE = SET_UP.replace("sys.exit(module.main", "module.time.time = lambda: 0; sys.exit(module.main")  # Each earlier status counts as a late one.
 
 
 class InstallTest(SidebarTest):
@@ -294,7 +319,7 @@ sys.exit(module.main""")
     def test_a_full_disk_does_not_bring_an_older_copy_back(self):
         """A step that was killed can leave its copy of the unit file. The next step must not use that copy."""
         self.install()
-        killed = SET_UP.replace("sys.exit(module.main", "import os\nmodule.service.systemctl = lambda *words: os.kill(os.getpid(), 9) if words[0] == 'daemon-reload' else None\nsys.exit(module.main")
+        killed = SET_UP.replace("sys.exit(module.main", "import os\nmodule.service.systemctl = lambda *words, **more: os.kill(os.getpid(), 9) if words[0] == 'daemon-reload' else None\nsys.exit(module.main")
         with self.click("change", code=killed, detect=False) as process:
             process.communicate(timeout=20)
         self.assertEqual((process.returncode, "--no-detect" in text_of(self.unit)), (-9, True))
@@ -419,6 +444,15 @@ class Look(InstallTest):
         self.env["PATH"] = os.path.join(self.home, "nothing")
         answer = self.do("look")
         self.assertEqual((answer["has_systemd"], answer["systemd"]), (False, ""), "the panel must not name a command to type")
+
+    def test_a_look_has_an_answer_in_time_if_systemd_has_none(self):
+        with open(os.path.join(self.bin, "systemctl"), "w", encoding="utf-8") as file:
+            file.write('#!/bin/sh\n[ "$2" != list-units ] || exec sleep 60\n')
+        limit, begin = int(re.search(r'=== "look" \? (\d+)', text_of(MOD, "run.js"))[1]) / 1000, time.monotonic()
+        answer = self.do("look")
+        self.assertLess(time.monotonic() - begin, limit / 2 + 1, "the rest of the time is for the way to another machine")
+        self.assertEqual((answer["has_systemd"], [each["path"] for each in answer["directories"]]), (False, ["~/.t3"]))
+        self.assertIn("gave no answer in", answer["systemd"])
 
     def open_in(self, *folders):
         """Let a program have the databases in these folders open."""
@@ -804,11 +838,10 @@ class Update(InstallTest):
 
     def test_after_a_good_update_that_was_killed_the_way_back_is_to_the_new_program(self):
         """The link to the version before it is still there."""
-        killed = SET_UP.replace("sys.exit(module.main", "import os\nmodule.clear_old = lambda: os.kill(os.getpid(), 9)\nsys.exit(module.main")
         for step, mod, options in (("update", CRASHING, {}), ("change", (PROGRAM, SOURCES), {"detect": False})):
             with self.subTest(step):
                 self.install()
-                with self.click("update", version("1.9.0"), code=killed) as process:
+                with self.click("update", version("1.9.0"), code=KILLED) as process:
                     process.communicate(timeout=20)
                 self.assertEqual((process.returncode, os.path.lexists(os.path.join(self.root, "current.old"))), (-9, True))
                 self.fail_at(*["restart", "once"] if step == "change" else [])
@@ -816,6 +849,39 @@ class Update(InstallTest):
                 self.assertEqual((self.do("look")["service"]["version"], len(self.programs()), len(os.listdir(self.root))), ("1.9.0", 1, 2))
                 self.assertRows("a")
                 self.do("remove")
+
+    def test_a_later_error_does_not_change_which_program_worked_last(self):
+        """An update worked and was killed, and then its program had an error. The way back is to that program."""
+        self.install()
+        with self.click("update", version("1.9.0", threads=MOODY), code=KILLED) as process:
+            process.communicate(timeout=20)
+        with open(os.path.join(self.home, "bad"), "w", encoding="utf-8"):
+            self.until("T3 Code version not supported", lambda: self.do("look")["service"]["now"]["title"])
+        self.systemctl("restart", UNIT)  # Also a new process of that program does not forget it.
+        self.until("T3 Code version not supported", lambda: self.do("look")["service"]["now"]["title"])
+        self.assertEqual(self.do("update", CRASHING)["state"], "failed")
+        self.assertEqual((self.do("look")["service"]["version"], len(self.programs()), len(os.listdir(self.root))), ("1.9.0", 1, 2))
+        os.unlink(os.path.join(self.home, "bad"))
+        self.assertRows("a")
+
+    def test_a_program_that_only_had_errors_is_not_the_one_that_worked_last(self):
+        """Something killed its update while it had an error. The way back is to the version before it."""
+        self.install()
+        before = self.files()
+        with open(os.path.join(self.home, "bad"), "w", encoding="utf-8"):
+            pass
+        with self.click("update", version("1.9.0", threads=MOODY), code=SET_UP.replace("sys.exit(module.main", """import os
+def confirm(*_):
+    while module.sidebar.saved_status(module.sidebar.folder_here())["now"]["title"] != "T3 Code version not supported":
+        module.time.sleep(0.05)
+    os.kill(os.getpid(), 9)
+module.confirm = confirm
+sys.exit(module.main""")) as process:
+            process.communicate(timeout=20)
+        self.assertEqual((process.returncode, self.do("look")["service"]["version"]), (-9, "1.9.0"))
+        self.assertEqual(self.do("update", CRASHING)["state"], "failed")
+        self.assertInCharge(before)
+        self.assertRows("a")
 
     def test_the_clean_up_deletes_the_link_to_the_earlier_version_before_its_folder(self):
         """If not, a kill between the two leaves a link to nothing, and a later way back can use it."""
@@ -834,11 +900,50 @@ class Update(InstallTest):
     def test_a_late_status_of_the_earlier_program_says_nothing_about_the_new_one(self):
         """The earlier program can write its status after the step began, and just before systemd ends it."""
         self.install()
-        late = SET_UP.replace("sys.exit(module.main", "module.time.time = lambda: 0; sys.exit(module.main")
-        self.assertEqual(self.answer(self.click("update", CRASHING, code=late))["state"], "failed")
+        self.assertEqual(self.answer(self.click("update", CRASHING, code=LATE))["state"], "failed")
         for number in range(1, 6):
             mod = version(f"1.9.{number}", pi="# new\n")
-            self.assertEqual(self.answer(self.click("update", mod, code=late))["state"], "ok")
+            self.assertEqual(self.answer(self.click("update", mod, code=LATE))["state"], "ok")
+
+    def test_a_status_of_the_earlier_process_says_nothing_about_the_new_options(self):
+        """The folder is the same, so only the process is different."""
+        self.do("install", NEEDS_LOGS, data="~/.t3", url=None, detect=True)
+        self.assertRows("a")
+        before = self.files()
+        self.assertEqual(self.answer(self.click("change", NEEDS_LOGS, code=LATE, detect=False))["state"], "failed")
+        self.assertInCharge(before)
+        self.assertRows("a")
+        self.assertEqual(self.answer(self.click("change", NEEDS_LOGS, code=LATE, url="https://t3.example.com"))["state"], "ok")
+
+    def test_the_lock_can_have_the_name_of_the_earlier_process_for_a_moment(self):
+        """The new process has the lock before it writes its name there."""
+        self.do("install", NEEDS_LOGS, data="~/.t3", url=None, detect=True)
+        self.assertRows("a")
+        before = self.files()
+        code = LATE.replace("sys.exit(module.main", """
+sidebar, confirm = module.sidebar, module.confirm
+def with_old_name(*given):
+    names, owner_of = [sidebar.saved_status(sidebar.folder_here())["process"]], sidebar.owner_of
+    sidebar.owner_of = lambda path: names.pop() if names else owner_of(path)
+    confirm(*given)
+module.confirm = with_old_name
+sys.exit(module.main""")
+        self.assertEqual(self.answer(self.click("change", NEEDS_LOGS, code=code, detect=False))["state"], "failed")
+        self.assertInCharge(before)
+
+    def test_a_program_whose_status_does_not_name_its_process_still_works(self):
+        mod = version("1.0.5", reader=BEFORE)
+        self.do("install", mod, data="~/.t3", url=None, detect=True)
+        self.assertRows("a")
+        self.assertNotIn("process", json.loads(text_of(self.folder, "status.json")))
+        answer = self.do("change", mod, url="https://t3.example.com")
+        self.assertEqual((answer["state"], answer["service"]["version"]), ("ok", "1.0.5"))
+        with self.click("update", version("1.0.6", reader=BEFORE), code=KILLED) as process:
+            process.communicate(timeout=20)
+        self.assertEqual(self.do("update", CRASHING)["state"], "failed")
+        self.assertEqual(self.do("look")["service"]["version"], "1.0.6")
+        self.assertEqual(self.do("update", version("1.1.5"))["service"]["version"], "1.1.5")
+        self.assertRows("a")
 
     def test_the_person_sees_the_first_error_and_not_one_of_the_way_back(self):
         self.install()

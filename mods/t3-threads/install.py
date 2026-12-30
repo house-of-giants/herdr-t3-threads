@@ -33,6 +33,7 @@ import sidebar
 
 FAILED = "Could not change the sidebar rows"
 STARTS = 20  # Seconds for the first read of a new program, which gives an answer or an error in 12. After that, the earlier one comes back.
+LOOK = 8  # Seconds to wait for systemctl during a look. The panel waits 20 for the full look, also on another machine.
 
 
 class Failed(Exception):
@@ -160,7 +161,7 @@ def is_left():
 
 def look(given):
     try:
-        service.check()
+        service.check(LOOK)
         systemd = None
     except SystemExit as error:
         # Without `systemctl`, the message is about the command line, and the panel has its own text.
@@ -204,9 +205,11 @@ def point_to(folder):
 
 
 def has_worked():
-    """Tell if the program in `current` had a complete read, as its last status says. The status stays after the end of the program."""
+    """Tell if the program in `current` is the last one that had a complete read. It can have an error now. The status stays after its end."""
     saved = sidebar.saved_status(sidebar.folder_here())
-    return saved.get("program") == os.path.realpath(current()) and sidebar.has_read(saved["now"])
+    # The status of an earlier version has no `worked`. Then only its last state can tell.
+    worked = saved.get("worked") or saved and sidebar.has_read(saved["now"]) and saved.get("program")
+    return worked == os.path.realpath(current())
 
 
 def point_back():
@@ -248,12 +251,14 @@ def confirm(begin, has_earlier):
     If there is an earlier program, only a complete read permits to delete it. An error or a wait for Herdr is not a read.
     """
     session, end, seen = sidebar.folder_here(), time.monotonic() + STARTS, False
-    status = ""
+    status, before = "", None
     while time.monotonic() < end:
         saved, owner = sidebar.saved_status(session), sidebar.owner_of(os.path.join(session, "lock"))
         now = saved.get("now") or {}
-        # The earlier program can write a status just before systemd ends it. Thus also compare the folder.
-        is_new = now.get("since", 0) >= begin and saved.get("program") == os.path.realpath(current())
+        # The earlier program can write a status just before systemd ends it. Thus also compare the folder and the process.
+        # The status of an earlier version does not name its process. After a crash, no process has the lock.
+        is_new = (now.get("since", 0) >= begin and saved.get("program") == os.path.realpath(current())
+                  and (not owner or saved.get("process", owner) == owner))
         if is_new and now["title"] == sidebar.CRASHED or seen and not owner:
             break
         if owner and (is_new or is_earlier(owner)):  # The service waits for the end of the first version.
@@ -261,9 +266,11 @@ def confirm(begin, has_earlier):
             if is_earlier(owner):
                 now = dict(zip(("state", "title", "text"), sidebar.earlier_version(owner)))
             is_starting = now["title"] == sidebar.STARTING
-            if sidebar.has_read(now) or not is_starting and not has_earlier:
+            # For a moment, the lock of a new process still names the earlier one. Thus two looks must see the same process.
+            if owner == before and (sidebar.has_read(now) or not is_starting and not has_earlier):
                 return
             status = "" if is_starting else f"{now['title']}: {now['text']}"
+        before = owner
         time.sleep(0.05)
     else:
         if status:

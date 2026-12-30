@@ -523,6 +523,11 @@ def owner_of(path):
     return None
 
 
+def process_here():
+    """Give the name of this process for its lock and its status."""
+    return f"process {os.getpid()}"
+
+
 def folder_here():
     """Give the folder of this Herdr session. It has the two locks, the status and the pipes.
 
@@ -549,7 +554,9 @@ class Status:
     """What the program does now, and its last problem. The commands `status` and `tab` read it from a file."""
 
     def __init__(self, folder):
-        self.folder, self.now, self.problem = folder, None, saved_status(folder).get("problem")
+        saved = saved_status(folder)
+        self.folder, self.now, self.problem = folder, None, saved.get("problem")
+        self.worked = saved.get("worked")  # The folder of the last program that had a complete read. An error does not change it.
         self.starts()
 
     def starts(self):
@@ -562,11 +569,14 @@ class Status:
         self.now, stamped = now, {**now, "since": time.time()}
         if state != "idle":
             self.problem = stamped
+        if has_read(now):
+            self.worked = HERE
         print(f"{title}: {text}", flush=True)
         path = os.path.join(self.folder, "status.json")
+        about = {"program": HERE, "process": process_here(), "worked": self.worked}
         try:
             with open(path + ".new", "w", encoding="utf-8") as file:
-                json.dump({"now": stamped, "problem": self.problem, "program": HERE}, file)
+                json.dump({"now": stamped, "problem": self.problem, **about}, file)
             os.replace(path + ".new", path)
         except OSError:
             self.now = None  # The disk can be full. The next read tries again.
@@ -757,7 +767,7 @@ def run(core, sidebar, status, options, folder, lock, finder):
 
 def serve(options, folder):
     """Be the program that has the rows."""
-    lock = Lock(os.path.join(folder, "lock"), f"process {os.getpid()}",
+    lock = Lock(os.path.join(folder, "lock"), process_here(),
                 f"The program already runs. To see what it does: {command_of('status')}")
     for name in os.listdir(folder):
         if name.startswith("pipes-"):

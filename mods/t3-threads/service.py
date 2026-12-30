@@ -18,7 +18,7 @@ NAME = "herdr-t3-threads.service"
 LINKS = ("current", "current.new", "current.old")
 MARK = ".installed"  # install.py writes the name of each of its folders in this file of the folder.
 SAVED, NEW = ".saved-by-t3-threads", ".new-by-t3-threads"  # A person can have a copy of the unit file as `.old` or `.new`.
-ANSWER = 60  # Seconds to wait for systemctl.
+ANSWER = 60  # Seconds to wait for systemctl during a step that changes something.
 # What the environment of `setup` can have, and what a service does not have by itself.
 KEPT = ("HC_SESSION", "HC_TERMINAL_SOCKET", "HERMES_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_STATE_HOME")
 
@@ -105,11 +105,11 @@ def use_environment():
             os.environ[name] = value
 
 
-def systemctl(*words):
+def systemctl(*words, answer=ANSWER):
     try:
-        result = subprocess.run(["systemctl", "--user", *words], capture_output=True, text=True, timeout=ANSWER)
+        result = subprocess.run(["systemctl", "--user", *words], capture_output=True, text=True, timeout=answer)
     except subprocess.TimeoutExpired:
-        sys.exit(f"`systemctl --user {' '.join(words)}` gave no answer in {ANSWER} seconds.")
+        sys.exit(f"`systemctl --user {' '.join(words)}` gave no answer in {answer} seconds.")
     if result.returncode:
         sys.exit(f"`systemctl --user {' '.join(words)}` failed: {result.stderr.strip()}")
 
@@ -139,12 +139,12 @@ def alone():
         yield
 
 
-def check():
+def check(answer=ANSWER):
     """End with a message if systemd cannot start a program for this person."""
     if not shutil.which("systemctl"):
         sys.exit("This computer has no systemd, so nothing can start the program for you. Use `run` in place of `setup`,"
                  " and leave that terminal open.")
-    systemctl("list-units", NAME)
+    systemctl("list-units", NAME, answer=answer)
 
 
 def tried(step, *given):

@@ -27,6 +27,7 @@ export class Setup {
     this.problem = null; // Why that machine gave no answer.
     this.lookedAt = 0;
     this.busy = null; // What install.py does now, except for `look`.
+    this.steps = 0; // The number of steps that ended. A look from before the end of a step can have an old answer.
     this.failure = null; // The last step that failed.
     this.page = null; // "details", "offer" or "machines", if the person opened it.
     this.field = null; // The name of the value that the person types now: "data" or "url".
@@ -65,9 +66,19 @@ export class Setup {
     return dataOf({ file: this.file, choice: this.stored(), answer: this.answer });
   }
 
-  /** Forget what belongs to another machine. A second panel or settings.json can change the machine at any time. */
+  /** Give the directory that a person chose, or null. */
+  directory() {
+    return this.file?.data ?? this.stored()?.data ?? null;
+  }
+
+  subject() {
+    const machine = this.machine();
+    return JSON.stringify([machine === undefined ? "?" : machine, this.directory()]);
+  }
+
+  /** Forget what belongs to another machine or directory. A second panel or settings.json can change them at any time. */
   settle() {
-    const machine = this.machine(), now = JSON.stringify([machine === undefined ? "?" : machine, this.file?.data ?? null]);
+    const now = this.subject();
     if (now !== this.about) Object.assign(this, { about: now, answer: null, problem: null, failure: null, isSure: false, field: null, mistake: null, updated: false });
   }
 
@@ -90,8 +101,11 @@ export class Setup {
     return { machine, data, url };
   }
 
+  /** Save a choice of this panel. With another directory on the same machine, the screen stays until the next answer. */
   save(change) {
+    const machine = this.machine();
     setShared(KEY, { ...shared(KEY), ...change });
+    if (machine === this.machine()) this.about = this.subject();
   }
 
   // --- What install.py does
@@ -118,14 +132,14 @@ export class Setup {
     this.lookedAt = Date.now();
     if (this.machine() === undefined || this.page === "machines") return this.scan();
     this.settle();
-    const { about } = this, isNow = () => { this.settle(); return about === this.about; };
+    const { about, steps } = this, isNow = () => { this.settle(); return about === this.about && steps === this.steps && !this.busy; };
     try {
-      const answer = await this.ask(this.machine(), this.file?.data ?? this.stored()?.data ?? null);
-      if (!isNow() || this.busy) return; // The person chose another machine in the meantime, or a step now changes what this look saw.
+      const answer = await this.ask(this.machine(), this.directory());
+      if (!isNow()) return; // The person chose another machine or directory in the meantime, or a step changed what this look saw.
       this.answer = answer;
       this.problem = null;
     } catch (problem) {
-      if (isNow() && !this.busy) this.problem = problem;
+      if (isNow()) this.problem = problem;
     }
   }
 
@@ -167,7 +181,7 @@ export class Setup {
   /** Do one step. A second click during a step does nothing. */
   run(step, options, cx) {
     if (this.busy) return;
-    const machine = this.machine(), { about } = this;
+    const machine = this.machine(), service = this.answer?.service; // The answer can go away during the step.
     this.busy = step;
     this.failure = null;
     this.isSure = false;
@@ -176,9 +190,9 @@ export class Setup {
       try {
         const answer = await setUp({ do: step, ...options }, machine);
         this.settle();
-        if (about !== this.about) return; // This answer is not for the machine that shows now.
+        if (machine !== this.machine()) return; // This answer is not for the machine that shows now.
         if (answer.state === "ok") {
-          if (step === "remove") this.keep();
+          if (step === "remove") this.keep(service);
           this.answer = answer;
           this.lookedAt = Date.now();
           if (step === "install") this.page = "details";
@@ -187,11 +201,12 @@ export class Setup {
         } else this.failure = { ...answer, text: onMachine(answer.text, machine) };
       } catch (error) {
         this.settle();
-        if (about !== this.about) return;
+        if (machine !== this.machine()) return;
         const problem = problemOf(error, machine);
         this.failure = problem.kind === "read" ? { title: "Could not change the sidebar rows", text: "Try again.", reason: problem.reason } : problem;
       } finally {
         this.busy = null;
+        this.steps++;
         this.update(cx);
         this.read(cx);
       }
@@ -199,8 +214,7 @@ export class Setup {
   }
 
   /** After the end of the service, its options are the choice of the panel. */
-  keep() {
-    const { data, url, detect } = this.answer.service;
+  keep({ data, url, detect }) {
     this.save({ machine: this.machine(), data, url, detect, later: false });
   }
 
