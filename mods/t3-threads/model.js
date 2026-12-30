@@ -13,6 +13,9 @@ export const STATUS = {
 
 export const needsYou = thread => thread.status === "needs_you";
 
+/** Tell if a text is the base address of T3 Code in a browser. */
+export const isWebAddress = text => /^https?:\/\/[^/?#\s]+(\/[^?#\s]*)?$/.test(text);
+
 /** Read settings.json. A missing file gives the defaults. */
 export function settingsOf(text) {
   const settings = { machine: null, data: null, url: null };
@@ -25,7 +28,7 @@ export function settingsOf(text) {
     if (value !== null && typeof value !== "string") return { settings, error: `"${name}" must be a text.` };
     settings[name] = value?.trim() || null;
   }
-  if (settings.url && !/^https?:\/\/[^/?#\s]+(\/[^?#\s]*)?$/.test(settings.url)) {
+  if (settings.url && !isWebAddress(settings.url)) {
     return { settings, error: '"url" must be the address of T3 Code, for example https://t3.example.com, without "?" or "#".' };
   }
   return { settings, error: null };
@@ -141,19 +144,21 @@ export function problemOf({ code, stderr, error }, machine) {
   const reason = lastLine(said).replace(/^(?:(?:cannot reach \S+|\S+ is unreachable): )+/, ""); // The title says it.
   const noPython = code === 127 || /no developer tools|xcode-select/i.test(stderr ?? "")
     || (error && /python3/.test(error) && /not found|no such file|not installed/i.test(error));
-  if (noPython) return { kind: "python", title: "Python 3 not found", text: `This panel needs python3 on ${machine ?? "this computer"}.`, reason: "" };
-  if (error && machine) return { kind: "machine", title: `Cannot reach ${machine}`, text: "Check the machine in Herdr, and its name in mods/t3-threads/settings.json.", reason };
+  if (noPython) return { kind: "python", title: "Python 3 not found", text: `This panel needs Python 3.9 or later on ${machine ?? "this computer"}. Install it there.`, reason: "" };
+  const old = /^Python (\d+\.\d+) is too old/m.exec(stderr ?? "");
+  if (old) return { kind: "old", title: "Python is too old", text: `${machine ?? "This computer"} has Python ${old[1]}. This panel needs Python 3.9 or later there.`, reason: "" };
+  if (error && machine) return { kind: "machine", title: `Cannot reach ${machine}`, text: "Check the machine in Herdr.", reason };
   return { kind: "read", title: "Cannot read T3 Code", text: "The panel tries again every 5 seconds.", reason };
 }
 
 /** Give the text that takes the place of the list, or null when the list shows. */
-export function messageOf({ document, problem, settingsError, machine, rows }) {
+export function messageOf({ document, problem, settingsError, machine, rows, hasFile }) {
   if (settingsError) return { title: "Settings have an error", text: settingsError, reason: "mods/t3-threads/settings.json" };
   if (!document) return problem ?? { title: "Reading T3 Code…", text: "" };
   if (problem && document.state !== "ok") return problem;
   if (document.state === "not_found") return {
     title: "T3 Code not found",
-    text: `There is no T3 Code data in ${document.data} on ${machine ?? "this computer"}. If T3 Code keeps it in another place, set "data" in mods/t3-threads/settings.json.`,
+    text: `There is no T3 Code data in ${document.data} on ${machine ?? "this computer"}. If T3 Code keeps it in another place, change ${hasFile ? '"data" in mods/t3-threads/settings.json' : "the directory under the sidebar rows below"}.`,
   };
   if (document.state === "unsupported") return {
     title: "T3 Code version not supported",

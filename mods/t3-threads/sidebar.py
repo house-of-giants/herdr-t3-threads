@@ -65,6 +65,7 @@ ROW = 'exec 4<>"$1" 3<"$1" 4>&- 5<>"$2"; stty -echo -icanon -ixon; "$3" </dev/tt
 # Ubuntu 26.04 has two programs. `gnucat` needs about a tenth of the memory of its `cat`.
 CAT = shutil.which("gnucat") or "cat"
 PROGRAM, LABEL = "T3 thread", "t3-threads"  # The name of the program of a row, and the label of its terminal.
+HERE = os.path.dirname(os.path.realpath(__file__)) if "__file__" in globals() else None  # The panel has no file for its source.
 FOCUS_REPORTS, FOCUS = "\x1b[?1004h", b"\x1b[I"
 
 NAME_LENGTH = 32  # The limit of herdr-core.
@@ -453,7 +454,7 @@ class Sidebar:
 def problem_of(document):
     """Give the reason why there are no rows, as (state of the T3 agent, title, text), or None."""
     if document["state"] == "not_found":
-        return "error", "T3 Code not found", f"There is no T3 Code data in {reader.clean(document['data'])}. Use --data to name the directory."
+        return "error", "T3 Code not found", f"There is no T3 Code data in {reader.clean(document['data'])}. Give its directory in the panel, or with --data."
     if document["state"] == "unsupported":
         version = f"T3 Code {document['version']}" if document.get("version") else "this T3 Code version"
         return "error", "T3 Code version not supported", f"This program cannot read the data of {version}: {document['reason']}. Look for an update."
@@ -555,7 +556,7 @@ class Status:
         path = os.path.join(self.folder, "status.json")
         try:
             with open(path + ".new", "w", encoding="utf-8") as file:
-                json.dump({"now": stamped, "problem": self.problem}, file)
+                json.dump({"now": stamped, "problem": self.problem, "program": HERE}, file)
             os.replace(path + ".new", path)
         except OSError:
             self.now = None  # The disk can be full. The next read tries again.
@@ -883,7 +884,10 @@ def main():
     for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(ending, lambda *_: sys.exit(0))
     if options.command == "remove":
-        return service.remove()
+        path = service.unit_path()
+        if not service.remove():
+            sys.exit(f"There is no {path}, so there is nothing to remove.")
+        return print(f"The program stopped. Removed {path}")
     if options.command == "status":
         service.use_environment()  # A shell outside Herdr must find the program too.
     folder = folder_here()

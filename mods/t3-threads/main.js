@@ -1,33 +1,17 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, appHome, checking, exec, notify, props, readTextFile, run, settings, spaces, terminals, theme, window } from "herdr";
-import { OTHERS, STATUS, answerOf, certain, groupsOf, labelOf, linkOf, messageOf, needsYou, partsOf, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "./model.js";
+import { agents, checking, exec, notify, props, run, settings, spaces, terminals, theme, window } from "herdr";
+import { OTHERS, STATUS, answerOf, certain, groupsOf, labelOf, linkOf, messageOf, needsYou, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "./model.js";
+import { MOD, READ, file, python } from "./run.js";
+import { Setup, WITHOUT_PYTHON } from "./setup.js";
 
-const MOD = "mods/t3-threads";
 const POLL = 5000;
-const POLL_WITHOUT_PYTHON = 60000;
 const NARROW = 210; // Below this width at a zoom of 1, a row has no status word and names are shorter.
 
-const file = name => readTextFile(`${appHome()}/${MOD}/${name}`);
-
-// Each file is a module for the files after it. The last one is the program.
 const SOURCES = ["reader.py", "shell.py", "logs.py", "claude.py", "codex.py", "hermes.py", "pi.py", "threads.py"];
-const RUN = `import json, sys, types
-given = json.loads("".join(sys.argv[1:]))
-for name, source in given["sources"]:
-    module = sys.modules[name[:-3]] = types.ModuleType(name[:-3])
-    exec(compile(source, name, "exec"), module.__dict__)
-sys.exit(module.main(json.dumps(given["input"])))`;
 
-/** Read the threads on the machine that has T3 Code. The sources go there as an argument, so there is
- *  no copy of a program on that machine. `-I` keeps the folders of that machine out of the program. */
-async function readThreads(input, machine) {
-  const sources = await Promise.all(SOURCES.map(async name => [name, await file(name)]));
-  const result = await exec("python3", ["-I", "-c", RUN, ...partsOf({ sources, input })], { on: machine, timeout: 20000 })
-    .catch(error => { throw { error: String(error?.message ?? error) }; });
-  if (result.code !== 0) throw result;
-  return answerOf(result.stdout);
-}
+/** Read the threads on the machine that has T3 Code. */
+const readThreads = async (input, machine) => answerOf(await python(READ, SOURCES, input, machine, 20000));
 
 function folds() {
   try { return new Set(JSON.parse(localStorage.getItem("folded") ?? "[]")); } catch { return new Set(); }
@@ -44,10 +28,11 @@ export default class T3Threads extends View {
     this.width = 280;
     this.reads = false;
     this.drawn = null; // What the last draw showed.
+    this.setup = new Setup({ update: (cx, isDue) => this.update(cx, isDue), read: (cx, isDue) => this.read(cx, isDue) });
     if (checking()) return;
     cx.timer.every(POLL, cx => {
       // Without Python, macOS can open an install dialog for each start of python3. Thus wait longer.
-      const waits = this.problem?.kind === "python" && Date.now() - this.startedAt < POLL_WITHOUT_PYTHON;
+      const waits = this.problem?.kind === "python" && Date.now() - this.startedAt < WITHOUT_PYTHON;
       if (!window()?.visible) return;
       this.check();
       if (this.reads || waits) this.update(cx); // A warning also shows while there is no new answer.
@@ -56,12 +41,20 @@ export default class T3Threads extends View {
     if (window()?.visible !== false) this.read(cx);
   }
 
-  read(cx) {
+  /** Read the threads, and look at the program. With `isDue`, look now. A call during a read comes after that read. */
+  read(cx, isDue = false) {
+    if (this.reads) {
+      this.again = { isDue: isDue || Boolean(this.again?.isDue) };
+      return;
+    }
     this.reads = true;
     this.startedAt = Date.now();
     cx.spawn(async cx => {
-      try { await this.readAll(cx); } finally { this.reads = false; }
+      try { await this.readAll(cx, isDue); } finally { this.reads = false; }
       this.update(cx);
+      const { again } = this;
+      this.again = null;
+      if (again) this.read(cx, again.isDue);
     });
   }
 
@@ -73,17 +66,26 @@ export default class T3Threads extends View {
   }
 
   /** Draw only a change, because each redraw of a mod draws the full window. */
-  update(cx) {
-    const now = JSON.stringify([this.document, this.problem, this.settings, this.settingsError, this.warning()]);
-    if (now === this.drawn) return;
+  update(cx, isDue = false) {
+    const now = JSON.stringify([this.document, this.problem, this.settings, this.settingsError, this.warning(), this.setup.state()]);
+    if (now === this.drawn && !isDue) return;
     this.drawn = now;
     cx.notify();
   }
 
-  async readAll(cx) {
-    const { settings: given, error } = await file("settings.json").then(settingsOf, () => ({ error: "Herdr cannot read the file." }));
+  async readAll(cx, isDue) {
+    const { settings: written, error } = await file("settings.json").then(settingsOf, () => ({ error: "Herdr cannot read the file." }));
     this.settingsError = error;
     if (error) return;
+    this.setup.file = Object.values(written).some(Boolean) ? written : null;
+    // Without a machine or a directory, the first look must come before the first read. After that, a slow look must not keep the list.
+    if (this.setup.place()) cx.spawn(async cx => { await this.setup.refresh(cx, isDue); this.update(cx); });
+    else await this.setup.refresh(cx, isDue);
+    const given = this.setup.place();
+    if (!given) {
+      this.document = this.problem = null;
+      return;
+    }
     // A list or an error of the old settings is not old. It is wrong.
     const isChanged = JSON.stringify(given) !== JSON.stringify(this.settings);
     if (isChanged) this.document = this.problem = null;
@@ -212,10 +214,12 @@ export default class T3Threads extends View {
   render() {
     const t = theme();
     const threads = this.document?.state === "ok" ? this.document.threads : [];
-    const message = messageOf({ document: this.document, problem: this.problem, settingsError: this.settingsError, machine: this.settings.machine, rows: threads.length });
-    const warning = message ? null : this.warning();
+    const asked = this.settingsError ? null : this.setup.screen();
+    const screen = asked === "problem" && this.document && !this.setup.page ? null : asked; // The list is there without install.py too.
+    const message = screen ? null : messageOf({ document: this.document, problem: this.problem, settingsError: this.settingsError, machine: this.settings.machine, rows: threads.length, hasFile: Boolean(this.setup.file) });
+    const warning = message || screen ? null : this.warning();
     const folded = folds();
-    const groups = message ? [] : groupsOf(threads, agents(), this.settings.machine);
+    const groups = message || screen ? [] : groupsOf(threads, agents(), this.settings.machine);
     return v_flex().id("t3-threads").size_full().text_size(13).text_color(t.foreground)
       .when(!props()?.overlay, el => el.bg(t.chrome)) // Herdr draws the background of an overlay.
       .on_size_change((size, cx) => {
@@ -223,13 +227,14 @@ export default class T3Threads extends View {
         this.width = size.width;
         cx.notify();
       })
-      .child(this.heading(t, message ? [] : threads))
+      .child(this.heading(t, message || screen ? [] : threads))
       .when(Boolean(warning), el => el.child(h_flex().mx(8).mb(4).px(8).py(5).gap(7).rounded(7).flex_none().items_start().bg(t.raised)
         .child(div().size(6).mt(6).rounded_full().flex_none().bg(t.working))
         .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).whitespace_normal().child(warning ?? ""))))
-      .child(message ? this.message(t, message)
+      .child(screen ? this.setup.render(t, screen) : message ? this.message(t, message).flex_1()
         : v_flex().id("list").flex_1().min_h(0).px(8).pb(8).gap(6).overflow_y_scrollbar()
           .when(Boolean(this.problem && warning), el => el.opacity(0.7))
-          .children(groups.map(group => this.group(t, group, folded.has(group.key)))));
+          .children(groups.map(group => this.group(t, group, folded.has(group.key)))))
+      .children([screen || this.settingsError ? null : this.setup.footer(t)].filter(Boolean));
   }
 }

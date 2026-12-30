@@ -1,0 +1,18 @@
+{
+  "version": "1.1.0",
+  "files": {
+    "reader.py": "6be76b52435ab015682c5dc9b9acee9a4ddc725488b6a9411635797b088f32da",
+    "shell.py": "f09f0b2777e79e4bb85a6b9a7336f023c89732a78dc841971cab0af98eab76af",
+    "logs.py": "6c33c847645d65ee35f17ad39a93bfa274767f404c11f1b78d1cdffdf4fa8a15",
+    "claude.py": "204cd831274f6866c85dc17990f76fd4058617c97528c69ae8cf54bd92fda180",
+    "codex.py": "4dd4a550fd352c3bf83952a8188fdb9e9ca884a3c6f3a1e76b3740b3e412b824",
+    "hermes.py": "196570cfb26ab16d4a2800971b678005b44aeb0212ad600131a2a51187724a96",
+    "pi.py": "d13f827fa8e3e6d5b1245a356cc8b46248af1fa63e65a9f4027fec0b04449534",
+    "record.py": "7350d8c01cae14f59775abe0f970c2ffd8dc1b80792bdd0b9dd5cb5edfeff7c6",
+    "finder.py": "74a9af4f11601ea1f4b279271aafd5e9025e05f7bcd7ff445c6e703aee25bf5f",
+    "threads.py": "8cd9ca74f4d98542878a458dfe6d50ab36c7c93f3d85c6effb00d30c6cf8e61c",
+    "service.py": "978598623f747cc1db5166648231d3afacfc866b8ef7be09f0f17a58af18bb29",
+    "sidebar.py": "1133ff720d33f9656d1ad5b43b83eec7a7b0625117393c8a830b14c6f3132271",
+    "install.py": "bc57ced8e663eb2aed4a356cd042a94d547bef6604733b85a612eca52ca3b31c"
+  }
+}

@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import { beforeEach, test } from "node:test";
-import { cx, find, herdr, reset, settled, texts, tick } from "./herdr_stub.js";
+import { cx, find, herdr, reset, settled, texts, tick, urlOf } from "./herdr_stub.js";
 
-// Herdr supplies three modules by name. Point them to the small copy, and run the real main.js.
-const folder = new URL("../mods/t3-threads/", import.meta.url);
-const source = (await readFile(new URL("main.js", folder), "utf8"))
-  .replace(/from "(gpui-kit|gpui-base|herdr)"/g, `from "${new URL("herdr_stub.js", import.meta.url)}"`)
-  .replace('from "./model.js"', `from "${new URL("model.js", folder)}"`);
-const { default: T3Threads } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+const { default: T3Threads } = await import(await urlOf("main.js"));
 
 const thread = (id, status = "working") => ({ id, title: id, project: "p", status, agent: null });
 const answer = more => ({ state: "ok", environment: "env-1", origin: "http://127.0.0.1:3773", app: false, running: true, threads: [thread("a"), thread("b"), thread("c")], ...more });
@@ -120,7 +114,6 @@ test("the program that the panel sends runs without a file of the mod, also with
   herdr.settings = '{"data": "/no/such/文件夹 🎉"}';
   const program_of = { key: "hermes", name: "Hermes" }, argv = ["hermes", "é".repeat(3900)];
   herdr.terminals = Array.from({ length: 60 }, (_, index) => ({ address: `t${index}`, state: "live", created_ms: 5, program: program_of, foreground: { pid: 7, argv } }));
-  herdr.files = name => readFile(new URL(name.split("/").pop(), folder), "utf8");
   await start(answer());
   const [[program, given]] = herdr.execs;
   const said = execFileSync(program, given, { cwd: "/", encoding: "utf8" });

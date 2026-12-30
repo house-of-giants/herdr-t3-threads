@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import { buttons, cx, find, herdr, machine, reset, service, settled, texts, tick, urlOf } from "./herdr_stub.js";
+
+const { default: T3Threads } = await import(await urlOf("main.js"));
+
+const LOCAL = { name: null, layout: "ready" }, BOX = { name: "box", layout: "ready" };
+const NOTHING = machine({ directories: [] });
+const threads = { state: "ok", environment: "env-1", origin: "http://127.0.0.1:3773", app: false, running: true, threads: [{ id: "a", title: "a", project: "p", status: "working", agent: null }] };
+
+/** Let each machine have an answer for `look`. A step that changes something gives the answer of `after`, and the next looks too. */
+const answers = (looks, after = {}) => {
+  herdr.install = async (step, on) => {
+    const answer = await (step === "look" ? looks[on ?? "local"] : after[step]);
+    if (answer.state === "ok") looks[on ?? "local"] = answer;
+    return answer;
+  };
+};
+async function open() {
+  herdr.answer = threads;
+  herdr.timers = [];
+  const panel = new T3Threads();
+  panel.init({}, cx);
+  await settled();
+  return panel;
+}
+const click = async (panel, id) => {
+  const button = find(panel.render(), id);
+  assert.ok(button?.click, `there is no button ${id} in ${buttons(panel.render())}`);
+  button.click({}, cx);
+  await settled();
+};
+const said = panel => texts(panel.render()).join("\n");
+const changes = () => herdr.steps.filter(([step]) => step !== "look");
+const has = (panel, id) => Boolean(find(panel.render(), id));
+
+beforeEach(reset);
+
+test("herdr-app check starts no program", async () => {
+  herdr.checks = true;
+  await open();
+  assert.deepEqual([herdr.steps, herdr.execs, herdr.timers], [[], [], []]);
+});
+
+test("the panel installs nothing before the click, and one click installs with what it found", async () => {
+  answers({ local: machine() }, { install: machine({ service: service({ data: "~/.t3" }) }) });
+  const panel = await open();
+  for (let count = 0; count < 3; count++) await tick();
+  assert.deepEqual(changes(), []);
+  assert.match(said(panel), /installs a small background program on this computer/);
+  await click(panel, "turn-on");
+  assert.deepEqual(changes(), [["install", null, { data: "~/.t3", url: null, detect: true }]]);
+  assert.match(said(panel), /The sidebar rows are on\n2 active threads/);
+  await click(panel, "back");
+  assert.ok(has(panel, "thread-a"));
+});
+
+test("a second click during the first one does nothing", async () => {
+  let end;
+  answers({ local: machine() }, { install: new Promise(done => { end = () => done(machine({ service: service() })); }) });
+  const panel = await open();
+  const button = find(panel.render(), "turn-on");
+  button.click({}, cx);
+  button.click({}, cx); // Herdr did not draw yet.
+  assert.equal(find(panel.render(), "turn-on").click, null);
+  assert.match(said(panel), /Turning on…/);
+  end();
+  await settled();
+  assert.equal(changes().length, 1);
+});
+
+test("the panel finds the one connected machine with T3 Code, and does not ask", async () => {
+  herdr.machines = [LOCAL, BOX];
+  answers({ local: NOTHING, box: machine() }, { install: machine({ service: service() }) });
+  const panel = await open();
+  await click(panel, "turn-on");
+  assert.deepEqual(changes(), [["install", "box", { data: "~/.t3", url: null, detect: true }]]);
+  assert.ok(herdr.execs.every(([, , { on }]) => on === "box"), "the threads come from that machine");
+  herdr.steps = [];
+  await open();
+  assert.deepEqual(herdr.steps.map(([, on]) => on), ["box"], "the panel remembers the machine");
+});
+
+test("with T3 Code on two machines, the person chooses", async () => {
+  herdr.machines = [LOCAL, BOX];
+  answers({ local: machine(), box: machine() });
+  const panel = await open();
+  assert.match(said(panel), /Where is T3 Code\?/);
+  assert.equal(herdr.execs.length, 0, "the panel reads no threads before the choice");
+  await click(panel, "machine-box");
+  assert.equal(herdr.execs.at(-1)[2].on, "box");
+  await tick();
+  assert.ok(has(panel, "turn-on"));
+});
+
+test("a machine that does not answer keeps the choice open for the next time", async () => {
+  herdr.machines = [LOCAL, { name: "box", layout: "unavailable" }];
+  answers({ local: machine(), box: machine() });
+  assert.ok(has(await open(), "turn-on"), "the other machine is enough for now");
+  assert.equal(herdr.steps.some(([, on]) => on === "box"), false);
+  herdr.machines = [LOCAL, BOX];
+  assert.match(said(await open()), /Where is T3 Code\?/);
+});
+
+test("the panel waits for the machines that Herdr did not read yet", async () => {
+  herdr.machines = [LOCAL, { name: "box", layout: "loading" }];
+  answers({ local: machine(), box: machine() });
+  const panel = await open();
+  assert.deepEqual([herdr.steps, /Looking for T3 Code/.test(said(panel))], [[], true]);
+  herdr.machines = [LOCAL, BOX];
+  await tick();
+  assert.match(said(panel), /Where is T3 Code\?/);
+});
+
+test("a machine that is gone from Herdr is not the choice any more", async () => {
+  herdr.shared["t3-threads"] = { machine: "old-box", data: "/srv/t3" };
+  answers({ local: machine() }, { install: machine({ service: service() }) });
+  await click(await open(), "turn-on");
+  assert.deepEqual(changes(), [["install", null, { data: "~/.t3", url: null, detect: true }]], "the directory was one of the old machine");
+});
+
+test("with two directories the person chooses, or types another one", async () => {
+  const both = [{ path: "~/.t3", runs: true }, { path: "~/data/t3", runs: true }];
+  herdr.install = (_step, _on, { data }) => machine({ directories: data ? [{ path: data, runs: true }] : both });
+  const panel = await open();
+  assert.match(said(panel), /There are 2 T3 Code directories on this computer/);
+  assert.deepEqual([herdr.execs.length, has(panel, "turn-on")], [0, false]);
+  await click(panel, "other-data");
+  panel.setup.input.type("  /srv/t3 ");
+  panel.setup.input.enter();
+  await settled();
+  await click(panel, "turn-on");
+  assert.deepEqual(changes(), [["install", null, { data: "/srv/t3", url: null, detect: true }]]);
+});
+
+test("a directory without T3 Code is not used", async () => {
+  answers({ local: NOTHING });
+  herdr.shared["t3-threads"] = { machine: null };
+  const panel = await open();
+  assert.match(said(panel), /T3 Code not found/);
+  await click(panel, "other-data");
+  panel.setup.input.enter();
+  assert.match(said(panel), /Type the directory/);
+  panel.setup.input.type("~/nothing");
+  panel.setup.input.enter();
+  await settled();
+  assert.match(said(panel), /There is no T3 Code data in ~\/nothing on this computer/);
+  assert.equal(has(panel, "turn-on"), false);
+});
+
+test("the switch and the web address before the click are options of the install", async () => {
+  answers({ local: machine() }, { install: machine({ service: service() }) });
+  const panel = await open();
+  await click(panel, "detect");
+  await click(panel, "change-url");
+  for (const wrong of ["t3.example.com", "https://t3.example.com/?a=b"]) {
+    panel.setup.input.type(wrong);
+    panel.setup.input.enter();
+    await settled();
+    assert.match(said(panel), /without \? or #/);
+  }
+  panel.setup.input.type("https://t3.example.com");
+  panel.setup.input.enter();
+  await settled();
+  await click(panel, "turn-on");
+  assert.deepEqual(changes(), [["install", null, { data: "~/.t3", url: "https://t3.example.com", detect: false }]]);
+});
+
+test("a change after the install changes only that option", async () => {
+  answers({ local: machine({ service: service({ data: "/srv/t3", url: "https://t3.example.com" }) }) }, { change: machine({ service: service({ data: "/srv/t3" }) }) });
+  const panel = await open();
+  assert.equal(JSON.parse(herdr.execs[0][1].slice(3).join("")).input.data, "/srv/t3", "the panel shows the T3 Code of the service");
+  await click(panel, "sidebar-rows");
+  await click(panel, "detect");
+  await click(panel, "change-url");
+  panel.setup.input.type("");
+  panel.setup.input.enter();
+  await settled();
+  assert.deepEqual(changes(), [["change", null, { detect: false }], ["change", null, { url: null }]]);
+});
+
+test("a text that the person types stays while the panel looks and reads", async () => {
+  answers({ local: machine({ service: service() }) });
+  const panel = await open();
+  await click(panel, "sidebar-rows");
+  await click(panel, "change-url");
+  panel.setup.input.type("https://t3.exam");
+  const { focus } = herdr;
+  await tick();
+  await tick();
+  assert.deepEqual([panel.setup.input.value(), panel.setup.field, herdr.focus, changes()], ["https://t3.exam", "url", focus, []]);
+});
+
+test("an older program gets the new files one time and without a click", async () => {
+  answers({ local: machine({ service: service({ is_old: true }) }) }, { update: { state: "failed", title: "No permission to write", text: "", reason: "~/.local/share" } });
+  const panel = await open();
+  for (let count = 0; count < 4; count++) await tick();
+  assert.deepEqual(changes(), [["update", null, {}]]);
+  assert.match(said(panel), /No permission to write/);
+  assert.ok(has(panel, "thread-a"), "the list stays");
+});
+
+test("a program that is newer, or that is not from the mod, gets no files without a click", async () => {
+  for (const more of [{ is_newer: true }, { kind: "other", path: "~/clone", version: null }, { kind: "unknown" }]) {
+    reset();
+    answers({ local: machine({ service: service(more) }) });
+    await open();
+    await tick();
+    assert.deepEqual(changes(), []);
+  }
+});
+
+test("a click takes over a service from another folder and sends no options", async () => {
+  answers({ local: machine({ service: service({ kind: "other", path: "~/clone", version: null, data: "/srv/t3" }) }) }, { install: machine({ service: service({ data: "/srv/t3" }) }) });
+  const panel = await open();
+  assert.match(said(panel), /Sidebar rows run from another folder/);
+  await click(panel, "sidebar-rows");
+  assert.match(said(panel), /The program runs from ~\/clone/);
+  await click(panel, "take-over");
+  assert.deepEqual(changes(), [["install", null, { }]]);
+});
+
+test("Remove asks one time, and the options are there for the next install", async () => {
+  answers({ local: machine({ service: service({ data: "/srv/t3", url: "https://t3.example.com", detect: false }) }) }, { remove: machine({ directories: [{ path: "/srv/t3", runs: true }] }), install: machine({ service: service() }) });
+  const panel = await open();
+  await click(panel, "sidebar-rows");
+  await click(panel, "remove");
+  assert.deepEqual(changes(), []);
+  await click(panel, "remove-yes");
+  await click(panel, "turn-on");
+  assert.deepEqual(changes(), [["remove", null, {}], ["install", null, { data: "/srv/t3", url: "https://t3.example.com", detect: false }]]);
+});
+
+test("Not now shows the list, and the line below it opens the offer again", async () => {
+  answers({ local: machine() });
+  await click(await open(), "later");
+  const panel = await open();
+  assert.ok(has(panel, "thread-a"));
+  assert.match(said(panel), /Sidebar rows are off/);
+  await click(panel, "sidebar-rows");
+  assert.ok(has(panel, "turn-on"));
+  assert.deepEqual(changes(), []);
+});
+
+test("settings.json decides the machine and the directory, and the panel asks no other machine", async () => {
+  herdr.machines = [LOCAL, BOX];
+  herdr.settings = '{"machine": "box", "data": "/srv/t3", "url": "https://t3.example.com"}';
+  answers({ local: machine(), box: machine({ directories: [{ path: "/srv/t3", runs: true }] }) }, { install: machine({ service: service() }) });
+  const panel = await open();
+  assert.deepEqual(herdr.steps.map(([step, on, { data }]) => [step, on, data]), [["look", "box", "/srv/t3"]]);
+  assert.deepEqual(buttons(panel.render()).filter(id => id.startsWith("change-")), []);
+  await click(panel, "turn-on");
+  assert.deepEqual(changes(), [["install", "box", { data: "/srv/t3", url: "https://t3.example.com", detect: true }]]);
+});
+
+test("each failure has a plain text", async () => {
+  const failed = { code: 1, stdout: "", stderr: "" };
+  for (const [look, install, text] of [
+    [{ ...failed, code: 127 }, null, /Python 3 not found\nThis panel needs Python 3\.9 or later on this computer/],
+    [{ ...failed, stderr: "Python 3.7 is too old\n" }, null, /Python is too old\nThis computer has Python 3\.7/],
+    [machine({ has_systemd: false, systemd: "no bus" }), null, /The sidebar rows need systemd[^]*This panel shows your threads without it[^]*no bus/],
+    [NOTHING, null, /T3 Code not found/],
+    [machine(), { state: "failed", title: "No permission to write", text: "Change that.", reason: "~/.config" }, /No permission to write\nChange that\.\n~\/\.config[^]*Try again/],
+    [machine(), { ...failed, stderr: "Traceback\nOSError: no" }, /Could not change the sidebar rows\nTry again\.\nOSError: no/],
+  ]) {
+    reset();
+    answers({ local: look }, { install });
+    const panel = await open();
+    if (install) await click(panel, "turn-on");
+    assert.match(said(panel), text);
+    assert.doesNotMatch(said(panel), /undefined|\[object/);
+  }
+});
+
+test("a machine that Herdr cannot reach says so, also when it is the choice", async () => {
+  herdr.machines = [LOCAL, BOX];
+  herdr.install = () => { throw new Error("`herdr.exec`: cannot reach box: timed out"); };
+  for (const choice of [{ machine: "box" }, { machine: "box", data: "~/.t3", later: true }]) {
+    herdr.shared["t3-threads"] = choice;
+    herdr.fails = { code: 255, stdout: "", stderr: "timed out" };
+    const panel = await open();
+    assert.match(said(panel), /Cannot reach box[^]*timed out/);
+    assert.ok(has(panel, "change-machine"));
+    herdr.fails = null;
+    await tick();
+    assert.equal(has(panel, "thread-a"), Boolean(choice.data), "a list is more important than this problem");
+  }
+});
+
+test("a slow look does not keep the list, and no second look starts during it", async () => {
+  answers({ local: machine({ service: service() }) });
+  const panel = await open();
+  herdr.steps = [];
+  herdr.install = () => new Promise(() => {});
+  panel.setup.lookedAt = 0;
+  for (let count = 0; count < 3; count++) {
+    panel.read(cx, true);
+    while (panel.reads || !herdr.steps.length) await new Promise(setImmediate);
+  }
+  herdr.tasks = [];
+  assert.deepEqual([herdr.steps.length, herdr.execs.length, has(panel, "thread-a")], [1, 4, true]);
+});
+
+test("without Python the panel does not start python3 at each tick, but a click looks at once", async () => {
+  answers({ local: { code: 127, stdout: "", stderr: "" } });
+  const panel = await open();
+  for (let count = 0; count < 5; count++) await tick();
+  assert.deepEqual([herdr.steps.length, herdr.execs.length], [1, 0]);
+  await click(panel, "look-again");
+  assert.equal(herdr.steps.length, 2);
+});
