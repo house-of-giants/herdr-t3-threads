@@ -17,6 +17,7 @@ PROGRAM = "~/.local/share/herdr-t3-threads"  # install.py puts the program here.
 NAME = "herdr-t3-threads.service"
 LINKS = ("current", "current.new", "current.old")
 MARK = ".installed"  # install.py writes the name of each of its folders in this file of the folder.
+SAVED, NEW = ".saved-by-t3-threads", ".new-by-t3-threads"  # A person can have a copy of the unit file as `.old` or `.new`.
 ANSWER = 60  # Seconds to wait for systemctl.
 # What the environment of `setup` can have, and what a service does not have by itself.
 KEPT = ("HC_SESSION", "HC_TERMINAL_SOCKET", "HERMES_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_STATE_HOME")
@@ -115,7 +116,7 @@ def systemctl(*words):
 
 def write(path, text):
     """Write a file in one step. After an error, for example a full disk, the old file is still there."""
-    new = path + ".new"
+    new = path + NEW
     try:
         with open(new, "w", encoding="utf-8") as file:
             file.write(text)
@@ -163,7 +164,7 @@ def start(text, undo=lambda: None, confirm=lambda: None):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if old is not None:
-            write(path + ".old", old)  # The way back must not need space on the disk.
+            write(path + SAVED, old)  # The way back must not need space on the disk.
             is_saved = True  # An earlier copy can be there too, from a set-up that something killed.
         write(path, text)
         systemctl("daemon-reload")
@@ -179,13 +180,13 @@ def start(text, undo=lambda: None, confirm=lambda: None):
                 tried(systemctl, "disable", "--now", NAME)
             tried(os.unlink, path)
         elif is_saved:
-            tried(os.replace, path + ".old", path)
+            tried(os.replace, path + SAVED, path)
         tried(systemctl, "daemon-reload")
         if old is not None and is_restarted:
             tried(systemctl, "restart", NAME)
         raise
     finally:
-        tried(os.unlink, path + ".old")
+        tried(os.unlink, path + SAVED)
 
 
 def setup(command):
@@ -206,13 +207,15 @@ def installed():
         paths = [os.path.join(folder, name) for name in os.listdir(folder)]
     except (FileNotFoundError, NotADirectoryError):
         return []
-    return [path for path in paths if is_ours(path)]
+    # The links are first, because a link without a folder is ours, but a link to a folder without MARK is not.
+    return sorted(filter(is_ours, paths), key=os.path.islink, reverse=True)
 
 
 def is_ours(path):
     name, form = os.path.basename(path), r"[0-9.]+-[a-z0-9_]{8}"
     if os.path.islink(path):
-        return name in LINKS and bool(re.fullmatch(form, os.readlink(path)))
+        target = os.path.join(os.path.dirname(path), os.readlink(path))
+        return name in LINKS and bool(re.fullmatch(form, os.readlink(path))) and (is_ours(target) or not os.path.lexists(target))
     if not os.path.isdir(path) or not re.fullmatch(form, name):
         return False
     try:
@@ -224,7 +227,7 @@ def is_ours(path):
 
 def parts(path):
     """Give the files beside the unit file that a set-up leaves if something kills it."""
-    return [each for each in (path + ".new", path + ".old", path + ".old.new") if os.path.lexists(each)]
+    return [each for each in (path + NEW, path + SAVED, path + SAVED + NEW) if os.path.lexists(each)]
 
 
 def delete(paths):

@@ -247,6 +247,25 @@ sys.exit(module.main""")
                     self.assertEqual(os.listdir(folder), [UNIT], "only the file of the person")
                     shutil.rmtree(folder)
 
+    def test_a_copy_of_the_unit_file_that_the_person_made_stays(self):
+        for step, options in (("change", {"detect": False}), ("remove", {})):
+            for is_link in (False, True):
+                with self.subTest(step, is_link=is_link):
+                    self.install()
+                    unit = self.unit
+                    if is_link:
+                        unit = os.path.join(self.home, UNIT)
+                        os.rename(self.unit, unit)
+                        os.symlink(unit, self.unit)
+                    copies = [unit + end for end in (".old", ".new", ".old.new")]
+                    for path in copies:
+                        shutil.copyfile(unit, path)
+                    self.assertEqual(self.do(step, **options)["state"], "ok")
+                    self.assertEqual([path for path in copies if not os.path.exists(path)], [])
+                    self.do("remove")
+                    for path in copies:
+                        os.unlink(path)
+
     def test_a_full_disk_does_not_bring_an_older_copy_back(self):
         """A step that was killed can leave its copy of the unit file. The next step must not use that copy."""
         self.install()
@@ -466,6 +485,35 @@ class Moves(InstallTest):
         self.assertEqual(self.do("remove")["state"], "ok")
         self.assertEqual(sorted(os.listdir(self.root)), ["1.0.0-original", "1.1.0-20261230"])
 
+    def test_a_link_to_a_folder_of_the_person_is_not_ours(self):
+        """If it were, a failed update would go back to that folder and delete the program that worked."""
+        self.install()
+        os.makedirs(os.path.join(self.root, "1.0.0-original"))
+        with open(os.path.join(self.root, "1.0.0-original", "README"), "w", encoding="utf-8") as file:
+            file.write("mine")
+        os.symlink("1.0.0-original", os.path.join(self.root, "current.old"))
+        before = self.files()
+        self.assertEqual(self.do("update", CRASHING).get("title"), "Another file has this name")
+        self.assertInCharge(before)
+        self.assertRows("a")
+
+    def test_a_kill_during_remove_does_not_block_the_next_install(self):
+        """A folder can lose its MARK first. Then a link to it is not ours, so the link must be gone before."""
+        self.install()
+        killed = SET_UP.replace("sys.exit(module.main", """import os
+names = os.listdir
+module.service.os.listdir = lambda folder: sorted(names(folder))  # `current` is last.
+def rmtree(path):
+    os.unlink(os.path.join(path, module.service.MARK))
+    os.kill(os.getpid(), 9)
+module.service.shutil.rmtree = rmtree
+sys.exit(module.main""")
+        with self.click("remove", code=killed) as process:
+            process.communicate(timeout=20)
+        self.assertEqual(process.returncode, -9)
+        self.install()
+        self.assertRows("a")
+
     def test_a_file_of_the_person_in_the_place_of_a_link_stops_the_install(self):
         os.makedirs(self.root)
         for name in ("current", "current.new", "current.old"):
@@ -489,6 +537,19 @@ class Moves(InstallTest):
             self.assertEqual((self.programs(), os.path.exists(os.path.join(real, "sidebar.py"))), ([real], True))
         self.assertEqual(self.answer(self.click("install", BROKEN, code=SHORT))["state"], "failed")
         self.assertEqual((self.programs(), os.path.exists(os.path.join(real, "sidebar.py"))), ([real], True))
+
+    def test_a_take_over_that_fails_keeps_a_program_with_a_second_path(self):
+        """If the home folder is a link, `python3 current/sidebar.py setup` gives the service the path without that link."""
+        home = os.path.join(self.home, "linked-home")
+        os.symlink(self.home, home)
+        self.env["HOME"] = home
+        self.install()
+        subprocess.run([sys.executable, "current/sidebar.py", "setup"], cwd=self.root, env=self.env, capture_output=True, check=True)
+        program = os.path.join(os.path.realpath(self.root), "current")
+        self.assertEqual(self.programs(), [program])
+        self.fail_at("restart", "once")
+        self.assertEqual(self.do("install", version("1.9.0"))["state"], "failed")
+        self.assertEqual((self.programs(), os.path.exists(os.path.join(program, "sidebar.py"))), ([program], True))
 
     def test_remove_works_if_the_folder_of_the_program_is_a_link(self):
         os.makedirs(os.path.join(self.home, "big-disk"))
@@ -579,6 +640,22 @@ class Update(InstallTest):
         self.assertEqual(self.do("update", SLOW).get("title"), "The new program did not start")
         self.assertInCharge(before)
         self.assertRows("a")
+
+    def test_a_wait_for_herdr_is_not_the_first_read(self):
+        """If Herdr ends the old rows late, the new program did not read T3 Code yet."""
+        self.install()
+        self.assertRows("a")
+        before, self.core.slow = self.files(), 3
+        self.assertEqual(self.do("update", CRASHING).get("title"), "The new program did not start")
+        self.assertInCharge(before)
+        self.assertEqual(len(self.programs()), 1)
+
+    def test_a_new_program_that_only_waits_for_herdr_stays(self):
+        self.install()
+        self.assertRows("a")
+        self.core.slow = 8
+        answer = self.answer(self.click("update", version("1.9.0"), code=SET_UP.replace("sys.exit(module.main", "module.STARTS = 5; sys.exit(module.main")))
+        self.assertEqual((answer["state"], answer["service"]["version"], answer["service"]["now"]["title"]), ("ok", "1.9.0", "Waiting for old rows"))
 
     def test_an_update_that_was_killed_does_not_lose_the_program_that_worked(self):
         self.install()

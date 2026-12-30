@@ -51,6 +51,7 @@ POLL = 5  # Seconds between two reads.
 OLD = 12  # Seconds after which the last good answer is too old to show.
 ANSWER = 3  # Seconds to wait for an answer of herdr-core.
 CRASHED = "The program had an error and ended"
+HELD = "Waiting for old rows", "No answer from Herdr"  # The first read can still be missing.
 WAIT = 5  # Seconds that `setup` waits for the first read.
 LOOK = 1  # Seconds between two looks of the tab at the status.
 ENDING = 1  # Seconds to wait for the end of a row. herdr-core needs half a second if a program ignores its signal.
@@ -609,7 +610,7 @@ def wait_for_old_rows(core, status, lock, folder):
         except (CoreError, OSError) as error:
             problem = failure_of(error)
         else:
-            problem = "idle", "Waiting for old rows", "Herdr still has rows of an earlier program."
+            problem = "idle", HELD[0], "Herdr still has rows of an earlier program."
             if earlier:
                 problem = earlier_version(earlier)
         is_long = time.monotonic() - start > 2 * ENDING
@@ -621,7 +622,7 @@ def wait_for_old_rows(core, status, lock, folder):
 def failure_of(error):
     """Give the reason why a read failed, as (state of the T3 agent, title, text)."""
     if isinstance(error, (CoreError, ConnectionError)):
-        return "error", "No answer from Herdr", f"The threads show again after an answer. The reason: {reader.clean(str(error))}."
+        return "error", HELD[1], f"The threads show again after an answer. The reason: {reader.clean(str(error))}."
     return "error", "Cannot read T3 Code", f"{type(error).__name__}: {reader.clean(str(error))}"
 
 

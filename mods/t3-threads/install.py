@@ -228,9 +228,8 @@ def put(program, files):
 def clear_old():
     """Remove what the service does not use: earlier versions, and all files of an install that failed or did not end."""
     command = service.command_in(service.unit_text() or "")
-    is_used = bool(command) and os.path.dirname(command[1]) == current()
-    # The service can also run from the real folder, if the person ran `setup` there.
-    keep = ("current" if is_used else "", os.path.basename(os.path.dirname(os.path.realpath(command[1])))) if command else ()
+    # The service can also run from the real folder, if the person ran `setup` there. And `current` has a second path if the home folder is a link.
+    keep = [os.path.basename(os.path.dirname(path)) for path in (command[1], os.path.realpath(command[1]))] if command else ()
     for path in service.installed():
         if os.path.basename(path) not in keep:
             service.tried(service.delete, [path])  # What stays goes away the next time.
@@ -240,6 +239,7 @@ def clear_old():
 def confirm(begin):
     """Wait for the first read of the new program. If the program does not start, or if it ends, give an error."""
     session, end, seen = sidebar.folder_here(), time.monotonic() + STARTS, False
+    is_held = False
     while time.monotonic() < end:
         saved, owner = sidebar.saved_status(session), sidebar.owner_of(os.path.join(session, "lock"))
         now = saved.get("now") or {}
@@ -249,9 +249,13 @@ def confirm(begin):
             break
         if owner and (is_new or is_earlier(owner)):  # The service waits for the end of the first version.
             seen = True
-            if now.get("title") != "Starting":
+            is_held = is_new and now["title"] in sidebar.HELD
+            if not is_held and now.get("title") != "Starting":
                 return
         time.sleep(0.05)
+    else:
+        if is_held:
+            return  # The program runs, but Herdr is slow. To go back does not help.
     raise Failed("The new program did not start", "It ended or gave no answer, so this machine is as it was before.", f"journalctl --user -u {service.NAME} shows why.")
 
 
