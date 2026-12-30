@@ -121,10 +121,10 @@ def is_earlier(owner):
     return bool(owner and re.fullmatch(r"t[0-9][0-9a-z]*", owner))
 
 
-def service_here(version, has_answer=True):
+def service_here(version, answer=0):
     """Say what the service is and what its program does now, or give None if there is no service.
 
-    `has_answer` tells if systemd or launchd gives answers now.
+    `answer` is the number of seconds to wait for systemd or launchd. With 0, do not ask if the service waits for a login.
     """
     text = service.unit_text()
     if text is None:
@@ -144,7 +144,7 @@ def service_here(version, has_answer=True):
     data = options_in(command)["data"]
     return {"kind": "own" if is_own else "other", "path": short(folder), "version": have, **options_in(command),
             "data": short(data) if data else None, "runs": bool(owner),
-            "waits": has_answer and not owner and service.manager.is_waiting(), "now": now, "problem": saved.get("problem"),
+            "waits": bool(answer) and not owner and service.manager.is_waiting(answer), "now": now, "problem": saved.get("problem"),
             "is_newer": number_of(have) > number_of(version),
             # The second case is an update that ended before the new program started.
             "is_old": is_own and (number_of(have) < number_of(version) or bool(owner) and saved.get("program") != os.path.realpath(folder))}
@@ -155,13 +155,14 @@ def said(error):
     return reader.clean(str(error)).replace("`", "")
 
 
-def is_left(has_answer=True):
+def is_left(answer=0):
     """Tell if files of a set-up are there that nothing uses. A person can run them in a terminal, without a service.
 
-    On a Mac, a job whose file somebody deleted is such a thing too, also while its program runs.
+    On a Mac, a job whose file somebody deleted is such a thing too, also while its program runs. `answer` is the number
+    of seconds to wait for launchd. With 0, do not ask for that job.
     """
     try:
-        if has_answer and service.unit_text() is None and service.manager.is_loaded():
+        if answer and service.unit_text() is None and service.manager.is_loaded(answer):
             return True
         return (service.unit_text() is None and not sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock"))
                 and bool(service.installed() or service.parts(os.path.realpath(service.unit_path()))))
@@ -176,15 +177,16 @@ def stop_left():
 
 
 def look(given):
+    begin, rest = time.monotonic(), 0
     try:
         service.check(LOOK)
-        trouble = None
+        trouble, rest = None, max(LOOK - (time.monotonic() - begin), 0.1)  # LOOK is the limit for all questions together.
     except SystemExit as error:
         # Without systemd, the message is about the command line, and the panel has its own text.
         trouble = said(error) if service.manager.is_here() else ""
     # `service_here` changes the environment, so it is last.
     return {"state": "ok", "manager": service.manager.KIND, "trouble": trouble, "directories": directories(given.get("data")),
-            "is_left": is_left(trouble is None), "service": service_here(given["program"]["version"], trouble is None)}
+            "is_left": is_left(rest), "service": service_here(given["program"]["version"], rest)}
 
 
 def check_files(program, files):
@@ -349,8 +351,9 @@ def do(given, files):
         return look(given)
     if given["do"] == "clear":
         with service.alone():
-            if is_left():  # Another window can have installed the program in the meantime.
-                stop_left()  # After an error here, the program still runs, so its files must stay.
+            if service.unit_text() is None:  # Another window can have installed the program in the meantime.
+                stop_left()  # After an error here, the program can still run, so its files must stay.
+            if is_left():
                 service.delete(service.parts(os.path.realpath(service.unit_path())) + service.installed())
         return look(given)
     service.check()

@@ -11,10 +11,10 @@
     "record.py": "7350d8c01cae14f59775abe0f970c2ffd8dc1b80792bdd0b9dd5cb5edfeff7c6",
     "finder.py": "74a9af4f11601ea1f4b279271aafd5e9025e05f7bcd7ff445c6e703aee25bf5f",
     "threads.py": "8cd9ca74f4d98542878a458dfe6d50ab36c7c93f3d85c6effb00d30c6cf8e61c",
-    "systemd.py": "758291205c7ac8261bff3321c312e145abec367d7352db226f18bf7059bcad53",
-    "launchd.py": "dbd167567d6400284279e6c22c5f44cfb3e564bf5945035e87bf86e4b5e4698a",
+    "systemd.py": "28dbec631872bf68f3d2116b649f471c03ed8b6e9f378eb37faf51894517e3e2",
+    "launchd.py": "8516cb47da29a238f68506265f854f9a79883e3b23cac2eec38ff93974b6fc28",
     "service.py": "093294ae00579061f5f85d812829905b12c94160edef8f52fd984f870dc93eaa",
     "sidebar.py": "40b06d08acb9be0f8d2a42ba399bda9bd7f70f27e13df27e815ffcff333276a4",
-    "install.py": "7284d66c2789bf664cd32cf39b1f23ecee1ff5bd916b5a16047c9654b5f0f367"
+    "install.py": "33bf6761aa8d49480c262b3b1c72c85e03594fd51d6877bafba509bbb14958cb"
   }
 }

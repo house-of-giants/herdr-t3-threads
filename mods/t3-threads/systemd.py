@@ -128,12 +128,12 @@ def is_foreign(_):
     return False
 
 
-def is_loaded():
+def is_loaded(answer=None):
     """Tell if the service is there without its file. Only launchd needs this."""
     return False
 
 
-def is_waiting():
+def is_waiting(answer=None):
     """Tell if the service is there, but only a login or a person starts it now. The panel says so on a Mac."""
     return False
 

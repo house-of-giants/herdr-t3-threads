@@ -406,7 +406,7 @@ export class Setup {
     ];
   }
 
-  /** Offer to delete the files of a step that something killed. This must not need T3 Code, systemd or launchd. */
+  /** Offer to delete the files of a step that something killed. This must not need T3 Code or systemd. On a Mac, it needs launchd, because a job without its file can still run. */
   left(t) {
     return h_flex().flex_none().gap(10).items_center()
       .child(div().flex_1().min_w(0).child(this.text(t, `An earlier step did not end, and its files are still on ${nameOf(this.machine())}.`)))

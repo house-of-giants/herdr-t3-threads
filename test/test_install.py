@@ -1213,6 +1213,36 @@ class OnMac(Launchd, InstallTest):
         self.assertIn("The program does not run", self.command("status"))
         self.put_tool(launchctl)
 
+    def test_a_first_look_has_one_limit_for_all_questions(self):
+        """There is no service yet, so a look also asks for a job without its file. Here launchd never answers that question."""
+        launchctl = text_of(self.bin, self.TOOL).split("\n", 1)[1]
+        self.addCleanup(self.put_tool, launchctl)  # The clean-up of the service needs it.
+        self.put_tool(f'[ "$2" != {self.USER}/{self.LABEL} ] || exec sleep 60\n[ -e "{self.home}/asked" ] || {{ touch "{self.home}/asked"; sleep 2.5; }}\n{launchctl}')
+        begin = time.monotonic()
+        answer = self.do("look", code=SET_UP.replace("sys.exit(module.main", "module.LOOK = sys.modules['launchd'].WAITS = 4.5; sys.exit(module.main"))
+        self.assertEqual((answer["state"], answer["trouble"], answer["service"]), ("ok", None, None))
+        self.assertLess(time.monotonic() - begin, 6.5, "two limits need 7 seconds")
+
+    def test_an_install_waits_longer_for_launchd_than_a_look(self):
+        launchctl = text_of(self.bin, self.TOOL).split("\n", 1)[1]
+        self.put_tool(f'echo >> "{self.home}/asked"; [ $(wc -l < "{self.home}/asked") -gt 5 ] || sleep 0.5\n{launchctl}')
+        self.install(code=SET_UP.replace("sys.exit(module.main", "module.LOOK = sys.modules['launchd'].WAITS = 1; sys.exit(module.main"))
+        self.assertRows("a")
+        self.put_tool(launchctl)
+
+    def test_a_clean_up_says_that_launchd_gave_an_error(self):
+        """Without an answer about the job, its program can still run. Thus the files stay for the next click."""
+        code = SET_UP.replace("sys.exit(module.main", "import os\nmodule.service.start = lambda *_, **__: os.kill(os.getpid(), 9)\nsys.exit(module.main")
+        with self.click("install", code=code, data="~/.t3") as process:
+            process.communicate(timeout=20)
+        self.assertEqual((process.returncode, self.do("look")["is_left"]), (-9, True))
+        before, launchctl = self.files(), text_of(self.bin, self.TOOL).split("\n", 1)[1]
+        self.put_tool(f'[ "$2" != {self.USER}/{self.LABEL} ] || {{ echo "no print today" >&2; exit 5; }}\n{launchctl}')
+        answer = self.do("clear")
+        self.assertEqual((answer["state"], "no print today" in answer.get("reason", ""), self.files()), ("failed", True, before), answer)
+        self.put_tool(launchctl)
+        self.assertEqual((self.do("clear")["is_left"], self.files()), (False, {}))
+
     def test_a_job_that_did_not_end_after_a_failed_install_goes_away_with_remove(self):
         self.fail_at("stop")
         answer = self.answer(self.click("install", BROKEN, code=SHORT, data="~/.t3"))

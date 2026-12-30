@@ -212,29 +212,29 @@ def is_foreign(command):
     return command is None
 
 
-def jobs():
-    """Give the job in each domain, or None for a domain without it. WAITS is the limit for all questions together."""
-    end = time.monotonic() + WAITS
-    return {domain: job_in(domain, max(end - time.monotonic(), 0.1)) for domain in domains(WAITS)}
+def jobs(answer):
+    """Give the job in each domain, or None for a domain without it. `answer` is the limit for all questions together."""
+    end = time.monotonic() + answer
+    return {domain: job_in(domain, max(end - time.monotonic(), 0.1)) for domain in domains(answer)}
 
 
-def is_loaded():
+def is_loaded(answer=ANSWER):
     """Tell if launchd has the job of our file. It keeps the job after somebody deletes the file."""
-    return any(os.path.realpath(value_in(job, "path")) == os.path.realpath(path()) for job in jobs().values() if job)
+    return any(os.path.realpath(value_in(job, "path")) == os.path.realpath(path()) for job in jobs(answer).values() if job)
 
 
-def waiting_for():
+def waiting_for(answer=WAITS):
     """If only a login or a person starts the service now, give the domain for it. If launchd gives no answer in time, give None."""
     try:
-        found = jobs()
+        found = jobs(answer)
         return None if any(found.values()) else next(iter(found))
     except (OSError, SystemExit):
         return None
 
 
-def is_waiting():
+def is_waiting(answer=WAITS):
     """Tell if the service is there, but only a login or a person starts it now."""
-    return bool(waiting_for())
+    return bool(waiting_for(answer))
 
 
 def reason():
