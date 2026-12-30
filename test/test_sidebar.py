@@ -97,6 +97,14 @@ class SidebarTest(ReaderTest):
         self.core = Core(self.home)
         self.addCleanup(self.core.close)
 
+    def run_as_on(self, platform):
+        """Let each program of the test see the name of another system. Python reads this file at its start, but not with `-I`."""
+        folder = os.path.join(self.home, "platform")
+        os.mkdir(folder)
+        with open(os.path.join(folder, "sitecustomize.py"), "w", encoding="utf-8") as file:
+            file.write(f"import sys\nsys.platform = {platform!r}\n")
+        self.core.env.update(PYTHONPATH=folder)
+
     def record(self, thread_id, terminal):
         folder = os.path.join(self.home, ".local/state/herdr-t3-threads")
         created = next(each["created_ms"] for each in self.terminals() if each["address"] == terminal)
@@ -1188,8 +1196,11 @@ class Limits(BackgroundTest):
 
 
 class Service(SidebarTest):
+    """The commands with systemd. test_install.py has the ones with launchd."""
+
     def setUp(self):
         super().setUp()
+        self.run_as_on("linux")
         self.agent = self.core.agent()
         self.t3.thread("a", "running")
         self.record("a", self.agent)
@@ -1247,6 +1258,7 @@ echo "$*" >> {shlex.quote(self.calls)}
                 self.program.kill()
                 self.until({}, self.rows)
 
+    @unittest.skipIf(sys.platform == "darwin", "Python on macOS starts a second program, and its name shows")
     def test_the_service_runs_a_python_with_each_path(self):
         python = os.path.join(self.home, "my  $py 100% \"x\" 'y' \\z")
         os.symlink(sys.executable, python)
@@ -1352,7 +1364,7 @@ echo "$*" >> {shlex.quote(self.calls)}
 
 class Start(SidebarTest):
     def test_the_program_finds_the_socket_where_herdr_makes_it(self):
-        find = "import service; print(service.socket_of_core())"
+        find = "sys.platform = 'linux'; import service; print(service.socket_of_core())"
         code = PROGRAM.split("import sidebar")[0] + find
         for env, path in (({"HC_TERMINAL_SOCKET": "/a/b.sock"}, "/a/b.sock"), ({"XDG_RUNTIME_DIR": "/run/x"}, "/run/x/herdr-core/default.sock"),
                           ({"XDG_RUNTIME_DIR": "/run/x", "HC_SESSION": "two"}, "/run/x/herdr-core/two.sock"),

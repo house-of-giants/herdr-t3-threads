@@ -12,7 +12,7 @@ import os
 import sys
 
 MOD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mods", "t3-threads")
-FILES = ["reader", "shell", "logs", "claude", "codex", "hermes", "pi", "record", "finder", "threads", "service", "sidebar", "install"]
+FILES = ["reader", "shell", "logs", "claude", "codex", "hermes", "pi", "record", "finder", "threads", "systemd", "launchd", "service", "sidebar", "install"]
 
 
 def digests():

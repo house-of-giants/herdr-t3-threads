@@ -9,7 +9,6 @@ import os
 import sqlite3
 import subprocess
 import time
-import urllib.parse
 
 import logs
 import reader
@@ -90,7 +89,7 @@ def resumed(argv):
 
 
 def connect(home):
-    return sqlite3.connect(f"file:{urllib.parse.quote(os.path.join(home, 'state.db'))}?mode=ro", uri=True, timeout=0.5)
+    return reader.connect(os.path.join(home, "state.db"), timeout=0.5)
 
 
 def family(home, session):

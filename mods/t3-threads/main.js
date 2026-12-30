@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, checking, exec, notify, props, run, settings, spaces, terminals, theme, window } from "herdr";
-import { OTHERS, STATUS, answerOf, certain, groupsOf, labelOf, linkOf, messageOf, needsYou, problemOf, settingsOf, shownThreads, terminalsOf, warningOf } from "./model.js";
+import { OTHERS, STATUS, answerOf, certain, groupsOf, labelOf, linkOf, messageOf, needsYou, problemOf, settingsOf, shownThreads, terminalsOf, warningOf, webOf } from "./model.js";
 import { MOD, READ, file, python } from "./run.js";
 import { Setup, WITHOUT_PYTHON } from "./setup.js";
 
@@ -28,10 +28,10 @@ export default class T3Threads extends View {
     this.width = 280;
     this.reads = false;
     this.drawn = null; // What the last draw showed.
-    this.setup = new Setup({ update: (cx, isDue) => this.update(cx, isDue), read: (cx, isDue) => this.read(cx, isDue) });
+    this.setup = new Setup({ update: (cx, isDue) => this.update(cx, isDue), read: (cx, isDue) => this.read(cx, isDue), usesBrowser: () => this.usesBrowser() });
     if (checking()) return;
     cx.timer.every(POLL, cx => {
-      // Without Python, macOS can open an install dialog for each start of python3. Thus wait longer.
+      // An install of Python takes minutes. Thus ask again later.
       const waits = this.problem?.kind === "python" && Date.now() - this.startedAt < WITHOUT_PYTHON;
       if (!window()?.visible) return;
       this.check();
@@ -108,6 +108,11 @@ export default class T3Threads extends View {
   isCurrent() {
     const place = this.setup.place();
     return place?.machine === this.settings.machine && place.data === this.settings.data;
+  }
+
+  /** Tell if a click opens a thread in the browser, although nobody gave a web address. */
+  usesBrowser() {
+    return this.document?.state === "ok" && this.isCurrent() && !this.settings.url && Boolean(webOf(this.document, this.settings));
   }
 
   warning() {

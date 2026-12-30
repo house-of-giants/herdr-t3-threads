@@ -38,6 +38,8 @@ def open_file(path):
 
 def children_of(pid):
     """Give the numbers of the processes that a process started and that still run."""
+    if not os.path.exists(reader.PROC):
+        return [int(each) for each in reader.ask("pgrep", "-P", str(pid)).split()]
     try:
         with open(f"{reader.PROC}/{pid}/task/{pid}/children", encoding="utf-8") as file:
             return [int(each) for each in file.read().split()]

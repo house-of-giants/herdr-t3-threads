@@ -18,7 +18,7 @@ export async function urlOf(name) {
 /** The answer of install.py for a machine where all is well. */
 export const service = more => ({ kind: "own", path: "~/.local/share/herdr-t3-threads/current", version: "1.0.0", data: null, url: null, detect: true, runs: true,
   now: { state: "idle", title: "T3 threads", text: "2 active threads.", since: 5 }, problem: null, is_newer: false, is_old: false, ...more });
-export const machine = more => ({ state: "ok", has_systemd: true, systemd: null, directories: [{ path: "~/.t3", runs: true }], service: null, ...more });
+export const machine = more => ({ state: "ok", manager: "systemd", trouble: null, directories: [{ path: "~/.t3", runs: true }], service: null, ...more });
 
 /** What Herdr has and what the panel did. `steps` has each call of install.py, and `install` gives its answers. */
 export const herdr = {};
@@ -81,7 +81,8 @@ export const InputState = { new: ({ value }) => {
 } };
 export const Input = { new: () => element() };
 export const exec = async (...given) => {
-  const input = given[0] === "python3" ? JSON.parse(given[1].slice(3).join("")).input : {};
+  const isPython = given[0] === "sh"; // The panel starts Python with a small script: sh -c SCRIPT sh -I -c PROGRAM PART…
+  const input = isPython ? JSON.parse(given[1].slice(6).join("")).input : {};
   if (input.do) {
     const { program, do: step, ...options } = input;
     herdr.steps.push([step, given[2].on, options]);

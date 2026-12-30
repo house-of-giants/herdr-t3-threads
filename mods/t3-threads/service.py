@@ -1,70 +1,53 @@
-"""Make a service of systemd for sidebar.py. systemd starts it after each login, and again after each end.
+"""Make a service for sidebar.py. The computer starts it after each login, and again after each end.
 
 It is a service of the person and not of the computer. Thus it needs no other user, and it is one file.
+The rules are here. The parts that only one system has are in systemd.py for Linux and in launchd.py for macOS.
 """
 import contextlib
 import fcntl
-import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 
+import launchd
 import reader
+import systemd
+
+manager = launchd if sys.platform == "darwin" else systemd
 
 PROGRAM = "~/.local/share/herdr-t3-threads"  # install.py puts the program here.
-NAME = "herdr-t3-threads.service"
 LINKS = ("current", "current.new", "current.old")
 MARK = ".installed"  # install.py writes the name of each of its folders in this file of the folder.
 SAVED, NEW = ".saved-by-t3-threads", ".new-by-t3-threads"  # A person can have a copy of the unit file as `.old` or `.new`.
-ANSWER = 60  # Seconds to wait for systemctl during a step that changes something.
 # What the environment of `setup` can have, and what a service does not have by itself.
-KEPT = ("HC_SESSION", "HC_TERMINAL_SOCKET", "HERMES_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_STATE_HOME")
+KEPT = ("HC_SESSION", "HC_TERMINAL_SOCKET", "HERMES_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_STATE_HOME",
+        *manager.KEPT)
 
 
 def socket_of_core():
     """Give the socket of herdr-core. Each terminal of Herdr has its path. In another place, it is where `hc` looks for it."""
-    folder = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    return os.environ.get("HC_TERMINAL_SOCKET") or f"{folder}/herdr-core/{os.environ.get('HC_SESSION') or 'default'}.sock"
+    session, folder = os.environ.get("HC_SESSION") or "default", os.environ.get("XDG_RUNTIME_DIR")
+    if not folder and sys.platform == "darwin":  # macOS has no /run.
+        folder = os.path.join(os.path.expanduser(os.environ.get("XDG_STATE_HOME") or "~/.local/state"), "herdr-core", session)
+    else:
+        folder = f"{folder or f'/run/user/{os.getuid()}'}/herdr-core"
+    return os.environ.get("HC_TERMINAL_SOCKET") or f"{folder}/{session}.sock"
 
 
 def unit_path():
-    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user", NAME)
-
-
-def quoted(text):
-    """Give a text as one word of a unit file. systemd knows the escapes of JSON, and gives `%` its own meaning."""
-    return json.dumps(text, ensure_ascii=False).replace("%", "%%")
-
-
-def start_line(command):
-    """Give the line of the unit file that starts a program."""
-    # systemd takes no quote and no backslash in the path of a program, but the path of Python can have them.
-    words = [quoted(word).replace("$", "$$") for word in ("-c", 'exec "$@"', "sh", *command)]
-    return f"ExecStart=/bin/sh {' '.join(words)}"
+    return manager.path()
 
 
 def unit(command, environment):
-    """Give the text of the unit file."""
-    lines = [f"Environment={quoted(f'{name}={environment[name]}')}\n" for name in KEPT if environment.get(name)]
-    return f"""[Unit]
-Description=T3 Code threads in the sidebar of Herdr
-
-[Service]
-{start_line(command)}
-{''.join(lines)}Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-"""
+    """Give the text of the unit file. On a Mac, this is a property list."""
+    return manager.text(command, {name: environment[name] for name in KEPT if environment.get(name)})
 
 
 def unit_text():
     """Give the text of the unit file that is there, or None."""
     try:
-        with open(unit_path(), encoding="utf-8") as file:
+        with open(unit_path(), encoding="utf-8", errors="surrogateescape", newline=manager.NEWLINE) as file:
             return file.read()
     except FileNotFoundError:
         return None
@@ -72,20 +55,8 @@ def unit_text():
 
 def command_in(text):
     """Give the command in a unit file that `unit` made: Python, sidebar.py, `run` and the options. For another file, give None."""
-    lines, start = re.findall(r"^ExecStart=.*$", text, re.MULTILINE), start_line([])
-    if len(lines) != 1 or not lines[0].startswith(start + " "):
-        return None
-    try:
-        words = [json.loads(word).replace("$$", "$").replace("%%", "%") for word in re.findall(r'"(?:[^"\\]|\\.)*"', lines[0][len(start):])]
-    except ValueError:
-        return None
-    is_ours = len(words) > 2 and os.path.basename(words[1]) == "sidebar.py" and words[2] == "run"
-    return words if is_ours and start_line(words) == lines[0] else None
-
-
-def with_command(text, command):
-    """Give a unit file another command. All other lines stay, because the person can have a line of their own."""
-    return re.sub(r"^ExecStart=.*$", lambda _: start_line(command), text, flags=re.MULTILINE)
+    words = manager.command_in(text)
+    return words if words and len(words) > 2 and os.path.basename(words[1]) == "sidebar.py" and words[2] == "run" else None
 
 
 def use_environment():
@@ -95,30 +66,14 @@ def use_environment():
         return
     for name in KEPT:
         os.environ.pop(name, None)
-    for value in re.findall(r"^Environment=(.*)$", text, re.MULTILINE):
-        try:
-            value = json.loads(value.replace("%%", "%"))
-        except ValueError:
-            pass  # A person wrote this line without quotes.
-        name, is_pair, value = value.partition("=")
-        if is_pair and name:
-            os.environ[name] = value
-
-
-def systemctl(*words, answer=ANSWER):
-    try:
-        result = subprocess.run(["systemctl", "--user", *words], capture_output=True, text=True, timeout=answer)
-    except subprocess.TimeoutExpired:
-        sys.exit(f"`systemctl --user {' '.join(words)}` gave no answer in {answer} seconds.")
-    if result.returncode:
-        sys.exit(f"`systemctl --user {' '.join(words)}` failed: {result.stderr.strip()}")
+    os.environ.update(manager.environment_in(text))
 
 
 def write(path, text):
     """Write a file in one step. After an error, for example a full disk, the old file is still there."""
     new = path + NEW
     try:
-        with open(new, "w", encoding="utf-8") as file:
+        with open(new, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
             file.write(text)
             file.flush()
             os.fsync(file.fileno())
@@ -139,12 +94,12 @@ def alone():
         yield
 
 
-def check(answer=ANSWER):
-    """End with a message if systemd cannot start a program for this person."""
-    if not shutil.which("systemctl"):
-        sys.exit("This computer has no systemd, so nothing can start the program for you. Use `run` in place of `setup`,"
+def check(*limit):
+    """End with a message if nothing can start a program for this person."""
+    if not manager.is_here():
+        sys.exit(f"This computer has no {manager.KIND}, so nothing can start the program for you. Use `run` in place of `setup`,"
                  " and leave that terminal open.")
-    systemctl("list-units", NAME, answer=answer)
+    manager.check(*limit)
 
 
 def tried(step, *given):
@@ -167,23 +122,22 @@ def start(text, undo=lambda: None, confirm=lambda: None):
             write(path + SAVED, old)  # The way back must not need space on the disk.
             is_saved = True  # An earlier copy can be there too, from a set-up that something killed.
         write(path, text)
-        systemctl("daemon-reload")
-        # systemd can look in another folder, for example because only this shell has XDG_CONFIG_HOME.
-        systemctl("enable", NAME)
+        manager.reload()
+        manager.enable()
         is_restarted = True
-        systemctl("restart", NAME)
+        manager.restart()
         confirm()
     except BaseException:
         tried(undo)
         if old is None:
             if is_restarted:
-                tried(systemctl, "disable", "--now", NAME)
+                tried(manager.stop)
             tried(os.unlink, path)
         elif is_saved:
             tried(os.replace, path + SAVED, path)
-        tried(systemctl, "daemon-reload")
+        tried(manager.reload)
         if old is not None and is_restarted:
-            tried(systemctl, "restart", NAME)
+            tried(manager.restart)
         raise
     finally:
         tried(os.unlink, path + SAVED)
@@ -191,7 +145,7 @@ def start(text, undo=lambda: None, confirm=lambda: None):
 
 def setup(command):
     """Make the service for a command. A second time, this replaces the file and the program."""
-    check()  # Without a systemd that answers, this is an error, and there is no file to remove.
+    check()  # Without an answer of the system, this is an error, and there is no file to remove.
     with alone():
         start(unit(command, os.environ))
     print(f"Wrote {unit_path()}")
@@ -273,10 +227,10 @@ def remove():
             return False
         try:
             if os.path.exists(path):
-                systemctl("disable", "--now", NAME)
+                manager.stop()
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(path)
-                systemctl("daemon-reload")
+                manager.reload()
         finally:
             if not os.path.exists(path):
                 delete(parts(file) + installed())

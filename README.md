@@ -18,7 +18,7 @@ Then open the command palette of Herdr, choose **T3 threads**, and click **Turn 
 
 The panel finds T3 Code on this computer or on a machine that Herdr is connected to. If it finds more than one, it asks. The button installs a small background program on the machine that has T3 Code. The rows show after a few seconds. Nothing installs before you click.
 
-The machine with T3 Code needs Python 3.9 or later. The rows also need Linux with systemd. A Mac has no systemd, so you must [start the rows yourself](#without-systemd) there. Nobody has tested the panel or the rows on a Mac.
+The machine with T3 Code needs Python 3.9 or later, and is a [Mac](#on-a-mac) or a Linux machine with systemd. On another Linux machine, you must [start the rows yourself](#without-systemd-or-launchd).
 
 This project is not affiliated with T3 Code or Herdr.
 
@@ -45,7 +45,25 @@ The line at the bottom says if the sidebar rows are on. Click it to see what the
 - **Read the session logs of agents.** This is how a thread of Pi, Claude Code, Codex or Hermes Agent finds [its agent](#put-a-thread-below-its-agent). The logs have your conversations. The program [reads them on that machine only](#what-it-runs-and-reads). If you turn this off, only a thread that its agent [recorded](#all-other-agents) has a row.
 - **Machine.** The machine that has T3 Code.
 - **T3 Code data.** The directory where T3 Code keeps its data. The panel finds the default one, and each one that T3 Code uses at that moment.
-- **Threads open in.** Without an address, a click opens the T3 Code desktop app on this computer. To open your browser, change it to the address that T3 Code has there, for example `https://t3.example.com`.
+- **Threads open in.** Without an address, a click opens the T3 Code desktop app on this computer. If T3 Code runs on this computer without that app, a click opens your browser at the local address of T3 Code, and the panel says so. To always open your browser, change it to the address that T3 Code has there, for example `https://t3.example.com`.
+
+## On a Mac
+
+The panel is the same, and launchd takes the place of systemd. The program starts:
+
+- when you click **Turn on**,
+- at each login at the screen of the Mac,
+- about 5 seconds after it ended, for example after a crash.
+
+It does not start at a login over SSH. This matters for a Mac that you use only over SSH. **Turn on** works there, and the program then runs until the Mac restarts. After the restart, the panel says **The program does not run**. Click **Start it again**, or log in at the screen. If the Mac logs you in by itself when it starts, the program starts too. When you log out at the screen, the program ends, and the next login there starts it again.
+
+Python comes with the Command Line Tools of Apple or with Homebrew. If the Mac has neither, the panel says so. It never starts `/usr/bin/python3`, because that one opens the install window of Apple when the tools are not there.
+
+macOS can tell you that a new item runs in the background. If you switch that item off in the system settings, a login does not start the program.
+
+**What was tested:** one Mac with an Intel processor and macOS 15.7, over SSH and with nobody at its screen. Herdr ran on a Linux computer that was connected to it. It had herdr-core 0.1.23, the Python 3.9 of Apple, and test data in the form of T3 Code. The server of T3 Code 0.1.18 also ran there for a short time, and the program found its data.
+
+**What was not tested:** a Mac with Apple silicon, the Herdr app on a Mac, a login at the screen and what macOS shows there, a Python of Homebrew, and real sessions of the four agents.
 
 ## Update and remove
 
@@ -107,7 +125,7 @@ These threads have no certain proof, and so no agent:
 - **`--wait` with an output that goes to a pipe, a file or a variable**, for example `t3 thread start --wait … | tail -n 1` or `r=$(t3 thread start --wait --json …)`. The output of the call can then be only the reply of the thread, and a reply can name other threads. A pipe, a `>` or a `$( )` in a later command of the same call has the same effect, and so has a `case` with `|` or a list such as `a=(1 2)`. A `>` counts there also if it only compares, for example `[[ $a > $b ]]`, but `2>` and `>&2` do not count. `--wait` alone is fine. One rare form is not seen, an output that goes to a file by way of the errors, for example `2>r.json 1>&2`: if the reply then names a thread that somebody else created in that same time, that thread can show below this agent.
 - **A start that is not in the command as such**, for example in a script file, a shell function, an alias or `eval`. For a script, the log has only its name. Some rare options before the start have the same effect, for example `xargs -d` or `bash -e -c`.
 - **A thread that an agent starts with the MCP tools of T3 Code**, and not with the command `t3`.
-- **Pi with an older herdr-core.** Since herdr-core 0.1.23, Herdr knows the session of Pi. With 0.1.14, the program can see it only while Pi runs a command, and only on Linux. After a start, a thread of Pi has no agent until Pi runs a command that needs a quarter of a second. After `/new`, the threads of the earlier session stay below Pi until then. `t3 thread start` needs longer than that. The panel does not know the session of Pi there.
+- **Pi with an older herdr-core.** Since herdr-core 0.1.23, Herdr knows the session of Pi. With 0.1.14, the program can see it only while Pi runs a command, and only on Linux. After a start, a thread of Pi has no agent until Pi runs a command that needs a quarter of a second. After `/new`, the threads of the earlier session stay below Pi until then. `t3 thread start` needs longer than that. The panel does not know the session of Pi there. On a Mac, these threads have no agent, so update herdr-core there.
 - **Hermes Agent after `/branch` with an older herdr-core.** The threads of the earlier session stay below the agent until the next start, `/new` or `/resume`, and the new ones have no agent until then.
 
 If a session is open in two tabs, its threads have no agent until you close one of them. After `/new` or `/clear`, the threads of the earlier session have no agent until you resume that session.
@@ -188,19 +206,21 @@ This project does not ship the T3 logo, because it belongs to T3 Tools, Inc., an
 
 ## What it runs and reads
 
-**Turn on** puts the files of the program in `~/.local/share/herdr-t3-threads` on the machine that has T3 Code, and makes a service of your user, `~/.config/systemd/user/herdr-t3-threads.service`. systemd starts it now, after each login, and again if it ends. The service waits for Herdr if Herdr is not there yet, and finds it again after a restart or an update. Nothing that you close in Herdr stops it.
+**Turn on** puts the files of the program in `~/.local/share/herdr-t3-threads` on the machine that has T3 Code, and makes a service of your user. On Linux, this is `~/.config/systemd/user/herdr-t3-threads.service`, and systemd starts it now, after each login, and again if it ends. On a Mac, this is `~/Library/LaunchAgents/herdr-t3-threads.plist`, and launchd starts it [at these times](#on-a-mac). It never uses `sudo`. The service waits for Herdr if Herdr is not there yet, and finds it again after a restart or an update. Nothing that you close in Herdr stops it.
 
-In that folder, each version has a folder of its own with a file `.installed`, and the link `current` names the version in use. The panel deletes only folders that have this file with the name of their folder in it, and empty folders with a name such as `1.1.0-k3x9w2ab`. If a file of yours has the name `current`, `current.new` or `current.old` there, the panel installs nothing and gives you the path. During a step, two files can be beside the unit file, with `.saved-by-t3-threads` or `.new-by-t3-threads` at the end. Do not use these names for a copy of your own.
+In that folder, each version has a folder of its own with a file `.installed`, and the link `current` names the version in use. The panel deletes only folders that have this file with the name of their folder in it, and empty folders with a name such as `1.2.0-k3x9w2ab`. If a file of yours has the name `current`, `current.new` or `current.old` there, the panel installs nothing and gives you the path. During a step, two files can be beside the file of the service, with `.saved-by-t3-threads` or `.new-by-t3-threads` at the end. Do not use these names for a copy of your own. On a Mac, the errors of the program go to `~/.local/state/herdr-t3-threads/service.log`, and **Remove** deletes that file.
+
+If the file of the service is there already and somebody else made it, the panel does not change it. The same is true on a Mac if another file has a job with the name `herdr-t3-threads`.
 
 `sidebar.py` is that program. It reads T3 Code every 5 seconds. It has no tab and no window. Each row is a small terminal of Herdr with two `cat` programs that wait for text and do nothing else. The program lists terminals and starts its own rows. It has no function that ends, renames, labels or types into a terminal. When it ends in any way, also by `kill -9`, its rows end too. An agent gets no notes about the rows below it.
 
-With 50 threads, all of it together used about 45 MB of memory, and the program 20 MB of that. The rows use GNU `cat`. Ubuntu 26.04 has it under the name `gnucat`, and its own `cat` needs ten times the memory. The programs and herdr-core used less than 1% of one processor core.
+With 50 threads, all of it together used about 45 MB of memory, and the program 20 MB of that. The rows use GNU `cat`. Ubuntu 26.04 has it under the name `gnucat`, and its own `cat` needs ten times the memory. A Mac has only its own `cat`, and the rows use that one. The programs and herdr-core used less than 1% of one processor core.
 
 The detection reads only the logs of agents that run now. It reads each log one time and then only what is new, with a limit of about half a second of work every 5 seconds. It does not read a line of more than 4 MB. With 50 threads and 800 MB of old logs of four agents, it used about one second of processor time after the start. After that, a read needed about 2 milliseconds.
 
 `record.py` asks `hc` for the start of a terminal, and writes one file.
 
-The panel starts `python3` on the machine that has T3 Code every 5 seconds, and only while the window is visible. Each open panel reads for itself. Before it knows the machine, it asks each machine that Herdr is connected to. The source goes there in the arguments, so a look leaves no file on a machine. To find T3 Code, it looks in `T3CODE_HOME`, in `~/.t3`, and in the names of the files that your programs have open now. It remembers your choice in the shared state of Herdr. The arguments also have the numbers and addresses of your terminals there, and for Hermes the command line. The panel reads no command and no output in a session log. It uses what `sidebar.py` found.
+The panel starts `python3` (on a Mac, a small `sh` script looks for it first) on the machine that has T3 Code every 5 seconds, and only while the window is visible. Each open panel reads for itself. Before it knows the machine, it asks each machine that Herdr is connected to. The source goes there in the arguments, so a look leaves no file on a machine. To find T3 Code, it looks in `T3CODE_HOME`, in `~/.t3`, and in the names of the files that your programs have open now. On a Mac, `lsof` gives these names, and `ps` and `pgrep` tell about your programs. It remembers your choice in the shared state of Herdr. The arguments also have the numbers and addresses of your terminals there, and for Hermes the command line. The panel reads no command and no output in a session log. It uses what `sidebar.py` found.
 
 Both read these files and write to none of them:
 
@@ -230,7 +250,7 @@ If you set `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `HERMES_HOME` or `XDG_STA
 - If you give a row its own pane with **keep**, the pane is yours, but the row still follows its thread. It ends when the thread leaves the list or moves to another agent, and when T3 Code or this program stops. When herdr-core stops, Herdr puts a shell in that pane.
 - One user has one service on a machine, for one Herdr session and one T3 Code.
 - The service is a program of your user. If a machine ends your programs when you log out, the rows come back at the next login there.
-- Tested with Herdr 0.1.21, herdr-core 0.1.14 and 0.1.23, and T3 Code 0.1.15 and 0.1.17, on Linux. The detection is tested with Pi 1.12.0, Claude Code 2.1.354, Codex 0.180.0 and Hermes Agent 1.1.2, and with T3 Code 0.1.17. It does not work on Windows.
+- Tested with Herdr 0.1.21, herdr-core 0.1.14 and 0.1.23, and T3 Code 0.1.15 and 0.1.17, on Linux. [On a Mac](#on-a-mac), less is tested. The detection is tested with Pi 1.12.0, Claude Code 2.1.354, Codex 0.180.0 and Hermes Agent 1.1.2, and with T3 Code 0.1.17, on Linux. It does not work on Windows.
 - T3 Code's database is not a public interface. The program checks the tables on each read. If an update changes them, it says that the version is not supported.
 - The session logs of agents are not public interfaces either. After an update of an agent, its new threads can have no agent.
 
@@ -250,7 +270,7 @@ python3 ~/.local/share/herdr-t3-threads/current/sidebar.py status
 | `sidebar.py tab` | Shows the threads that have no agent below this tab of Herdr. |
 | `sidebar.py remove` | Stops the program, and removes the service and the installed files. |
 
-Without the panel, get the files with `git clone` on the machine that has T3 Code, and use `herdr-t3-threads/mods/t3-threads/sidebar.py`. The service then runs from the clone. To update it, use `git pull` and then `systemctl --user restart herdr-t3-threads`.
+Without the panel, get the files with `git clone` on the machine that has T3 Code, and use `herdr-t3-threads/mods/t3-threads/sidebar.py`. The service then runs from the clone. To update it, use `git pull` and then start it again: `systemctl --user restart herdr-t3-threads` on Linux, or `launchctl kickstart -k user/$(id -u)/herdr-t3-threads` on a Mac. If you are logged in at the screen of the Mac, use `gui` in place of `user`.
 
 ### Options
 
@@ -262,9 +282,9 @@ Without the panel, get the files with `git clone` on the machine that has T3 Cod
 
 If herdr-core has its own socket path or session name, run `setup` in a tab of that Herdr. The service file then also has the address of Herdr's socket.
 
-### Without systemd
+### Without systemd or launchd
 
-On a Mac, or on a Linux machine without systemd, nothing starts the program for you. Run this in a tab of Herdr on the machine that has T3 Code, and leave the tab open:
+On a Linux machine without systemd, nothing starts the program for you. Run this in a tab of Herdr on the machine that has T3 Code, and leave the tab open:
 
 ```sh
 python3 ~/.config/herdr-app/mods/t3-threads/sidebar.py run
@@ -298,7 +318,7 @@ The panel keeps your choices itself. If you want them in a file, for example to 
 sh test/run.sh
 ```
 
-The tests need Python 3.9 or later and Node.js 20 or later. They install nothing, and a false `systemctl` takes the place of systemd.
+The tests need Python 3.9 or later and Node.js 20 or later. They install nothing. A false `systemctl` and a false `launchctl` take the place of systemd and launchd, so all tests run on Linux and on a Mac.
 
 `program.json` has the version of the program and the hash of each file. The panel compares the version to know if it must update, and the hashes so that it never installs files of two versions. After a change of a `.py` file in the mod, run `python3 test/program_json.py VERSION` with a higher version.
 

@@ -43,6 +43,8 @@ def written_by(pid):
 
 def is_server(pid):
     """Tell if a process is the shared server. The first tab starts it, and it has the logs of all tabs."""
+    if not os.path.exists(reader.PROC):
+        return "app-server" in reader.ask("ps", "-ww", "-o", "args=", "-p", str(pid)).split()
     try:
         with open(f"{reader.PROC}/{pid}/cmdline", "rb") as file:
             return b"app-server" in file.read().split(b"\0")

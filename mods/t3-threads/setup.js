@@ -16,9 +16,10 @@ export const WITHOUT_PYTHON = 60000; // How long to wait after a machine had no 
 const isLoading = () => !machines().length || machines().some(each => each.layout === "loading");
 
 export class Setup {
-  /** `update` draws the panel again. `read` reads the threads at once, because the machine or the directory changed. */
-  constructor({ update, read }) {
-    Object.assign(this, { update, read });
+  /** `update` draws the panel again. `read` reads the threads at once, because the machine or the directory changed.
+   *  `usesBrowser` tells if a click opens a thread in the browser, although nobody gave a web address. */
+  constructor({ update, read, usesBrowser }) {
+    Object.assign(this, { update, read, usesBrowser });
     this.file = null; // settings.json, if it sets something. It comes before the choice in the panel.
     this.found = null; // A machine that is probably right, but not certain, because another machine did not answer.
     this.answers = null; // The answers of all machines.
@@ -112,7 +113,7 @@ export class Setup {
 
   /** Let a machine look at itself. */
   async ask(machine, data) {
-    // Without Python, macOS can open an install dialog for each start of python3. Thus wait longer.
+    // An install of Python takes minutes. Thus ask again later.
     const failed = this.withoutPython.get(machine);
     if (failed && Date.now() - failed.at < WITHOUT_PYTHON) throw failed.problem;
     try {
@@ -355,7 +356,7 @@ export class Setup {
 
   /** The lines for the machine, the directory and the web address. The person can always look at another machine. */
   options(t, { data, url }, isFixed = false) {
-    const machine = this.machine();
+    const machine = this.machine(), isBrowser = this.usesBrowser();
     const stop = cx => { this.field = this.failure = this.mistake = null; this.update(cx); };
     const own = name => Boolean(this.file) && (name === "machine" || this.file[name] !== null);
     const control = (name, about, onClick) => own(name) ? this.text(t, "settings.json", { size: 11, color: t.dim })
@@ -365,8 +366,8 @@ export class Setup {
       .child(this.line(t, "Machine", titleOf(machine), control("machine", "Change the machine", cx => this.openMachines(cx))))
       .child(this.field === "data" ? typed("data", `Directory of T3 Code on ${nameOf(machine)}`)
         : this.line(t, "T3 Code data", data ?? "Default directory", control("data", "Change the directory of T3 Code", cx => this.edit("data", data, cx))))
-      .child(this.field === "url" ? typed("url", "Web address of T3 Code. Leave it empty to use the app.")
-        : this.line(t, "Threads open in", url ?? "The T3 Code app", control("url", "Change the web address of T3 Code", cx => this.edit("url", url, cx))));
+      .child(this.field === "url" ? typed("url", `Web address of T3 Code. Leave it empty to use ${isBrowser ? "its address on this computer" : "the app"}.`)
+        : this.line(t, "Threads open in", url ?? (isBrowser ? "Your browser, because T3 Code runs without its app" : "The T3 Code app"), control("url", "Change the web address of T3 Code", cx => this.edit("url", url, cx))));
   }
 
   openMachines(cx, page = "machines") {
@@ -383,9 +384,10 @@ export class Setup {
   offer(t) {
     const machine = this.machine(), place = this.place(), isOff = Boolean(this.busy), isOn = this.detect();
     const close = cx => { this.save({ later: true }); this.page = this.failure = this.field = null; this.update(cx); };
-    if (!this.answer.has_systemd) return [
-      this.title(t, "The sidebar rows need systemd", `systemd does not answer on ${nameOf(machine)}, so nothing can start the background program there. This panel shows your threads without it.`),
-      this.answer.systemd ? this.text(t, this.answer.systemd, { size: 11, color: t.dim }) : null,
+    const { manager, trouble } = this.answer;
+    if (trouble !== null) return [
+      this.title(t, `The sidebar rows need ${manager}`, `${manager} does not answer on ${nameOf(machine)}, so nothing can start the background program there. This panel shows your threads without it.`),
+      trouble ? this.text(t, trouble, { size: 11, color: t.dim }) : null,
       h_flex().flex_none().gap(8).child(this.button(t, "later", "Show the threads here", close, { isMain: true }))
         .child(this.button(t, "look-again", "Look again", cx => this.read(cx, true))),
       this.failed(t),
@@ -393,7 +395,7 @@ export class Setup {
     ];
     return [
       this.title(t, "Show T3 Code threads in the sidebar", "Each active thread gets a row below the agent that started it, so you see which one needs you."),
-      this.text(t, `"Turn on" installs a small background program on ${nameOf(machine)}. It starts now and after each login. It reads T3 Code and the session logs of your agents there, and sends nothing to anyone.`, { size: 12.5 }),
+      this.text(t, `"Turn on" installs a small background program on ${nameOf(machine)}. It starts now and after each login${manager === "launchd" ? " at the screen" : ""}. It reads T3 Code and the session logs of your agents there, and sends nothing to anyone.`, { size: 12.5 }),
       this.failed(t),
       h_flex().flex_none().gap(8)
         .child(this.button(t, "turn-on", this.busy === "install" ? "Turning on…" : this.failure ? "Try again" : "Turn on", cx => this.install(cx), { isMain: true, isOff }))
@@ -404,7 +406,7 @@ export class Setup {
     ];
   }
 
-  /** Offer to delete the files of a step that something killed. This must not need T3 Code or systemd. */
+  /** Offer to delete the files of a step that something killed. This must not need T3 Code, systemd or launchd. */
   left(t) {
     return h_flex().flex_none().gap(10).items_center()
       .child(div().flex_1().min_w(0).child(this.text(t, `An earlier step did not end, and its files are still on ${nameOf(this.machine())}.`)))

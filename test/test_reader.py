@@ -32,7 +32,7 @@ class ReaderTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.home = folder.name
+        self.home = os.path.realpath(folder.name)  # On macOS, the path of a temporary folder has a link.
         self.t3 = T3(os.path.join(self.home, ".t3"))
         self.addCleanup(self.t3.con.close)
 
@@ -295,7 +295,9 @@ class Source(ReaderTest):
 
     def test_the_database_is_readable_after_t3_stopped_and_stays_the_same(self):
         self.t3.thread("a", "running")
-        self.t3.con.close()  # SQLite removes the -wal and -shm files here.
+        self.t3.con.close()  # SQLite removes the -wal and -shm files here. The one of macOS keeps them, but T3 Code has its own.
+        for name in ("-wal", "-shm") if sys.platform == "darwin" else ():
+            os.unlink(self.t3.database + name)
         self.assertFalse(os.path.exists(self.t3.database + "-wal"))
         with open(self.t3.database, "rb") as file:
             before = file.read()

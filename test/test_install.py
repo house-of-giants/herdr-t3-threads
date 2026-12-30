@@ -2,7 +2,9 @@ import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,7 +16,6 @@ from test_reader import MOD
 from test_sidebar import SidebarTest
 
 TEST = os.path.dirname(os.path.abspath(__file__))
-UNIT = "herdr-t3-threads.service"
 
 
 def text_of(*path):
@@ -79,42 +80,111 @@ KILLED = SET_UP.replace("sys.exit(module.main", "import os\nmodule.clear_old = l
 LATE = SET_UP.replace("sys.exit(module.main", "module.time.time = lambda: 0; sys.exit(module.main")  # Each earlier status counts as a late one.
 
 
+class Systemd:
+    """Run a test as on Linux, with a false systemctl that starts the real program."""
+
+    KIND, PLATFORM, TOOL, UNITS, UNIT = "systemd", "linux", "systemctl", ".config/systemd/user", "herdr-t3-threads.service"
+    FIRST = [f"list-units {UNIT}"]  # The calls of a look.
+    VERBS = {"check": "list-units", "reload": "daemon-reload", "enable": "enable", "restart": "restart", "stop": "disable"}
+    STRANGE = ["[Service]\nExecStart=/usr/bin/something else\n", "[Service]\n",
+               "[Service]\nExecStart=/bin/sh \"-c\" \"exec \\\"$$@\\\"\" \"sh\" \"python3\" \"/a/other.py\" \"run\"\n"]
+
+    def words(self):
+        """Give the command in the unit file."""
+        line = re.search("^ExecStart=(.*)$", text_of(self.unit), re.MULTILINE)[1]
+        return shlex.split(line)[4:]
+
+    def add_own_value(self):
+        with open(self.unit, "a", encoding="utf-8") as file:
+            file.write("# A line of the person\nEnvironment=MINE=1\n")
+
+    def restart_by_hand(self):
+        self.tool("--user", "restart", self.UNIT)
+
+    def end_service(self):
+        self.tool("--user", "disable", "--now", self.UNIT)
+
+
+class Launchd:
+    """Run a test as on a Mac, with a false launchctl that starts the real program. Nobody is at the screen."""
+
+    KIND, PLATFORM, TOOL, UNITS, UNIT = "launchd", "darwin", "launchctl", "Library/LaunchAgents", "herdr-t3-threads.plist"
+    USER, GUI = f"user/{os.getuid()}", f"gui/{os.getuid()}"
+    FIRST = [f"print {USER}", f"print {GUI}"]
+    VERBS = {"check": "check", "enable": "print-disabled", "restart": "bootstrap", "stop": "bootout"}
+    OURS = {"Label": "herdr-t3-threads", "ProgramArguments": ["python3", "/a/sidebar.py", "run"], "KeepAlive": True}
+    STRANGE = [plistlib.dumps(values).decode() for values in (
+        {**OURS, "ProgramArguments": ["/usr/bin/something", "else", "run"]}, {**OURS, "ProgramArguments": ["python3", "/a/other.py", "run"]},
+        {**OURS, "Label": "com.example.other"}, {**OURS, "Program": "/usr/bin/something"}, {**OURS, "ProgramArguments": "python3"}, {}, [1])]
+    STRANGE += ["", "not a property list", STRANGE[0][:200]]
+
+    def words(self):
+        with open(self.unit, "rb") as file:
+            return plistlib.load(file)["ProgramArguments"]
+
+    def add_own_value(self):
+        with open(self.unit, "rb") as file:
+            values = plistlib.load(file)
+        with open(self.unit, "wb") as file:
+            plistlib.dump({**values, "Nice": 5, "EnvironmentVariables": {**values["EnvironmentVariables"], "MINE": "1"}}, file, sort_keys=False)
+
+    def restart_by_hand(self):
+        self.end_service()
+        self.tool("bootstrap", self.USER, self.unit)
+
+    def end_service(self):
+        for domain in (self.USER, self.GUI):
+            while self.tool("print", f"{domain}/herdr-t3-threads") == 0:
+                self.tool("bootout", f"{domain}/herdr-t3-threads")
+                time.sleep(0.02)
+
+
 class InstallTest(SidebarTest):
-    """Run install.py as the panel does, with a false systemctl that starts the real program."""
+    """Run install.py as the panel does."""
 
     def setUp(self):
         super().setUp()
         self.agent = self.core.agent()
         self.t3.thread("a", "running")
         self.record("a", self.agent)
-        self.units = os.path.join(self.home, ".config/systemd/user")
-        self.unit, self.root = os.path.join(self.units, UNIT), os.path.join(self.home, ".local/share/herdr-t3-threads")
-        self.systemd, self.bin, self.proc = (os.path.join(self.home, each) for each in ("systemd", "bin", "proc"))
-        for folder in (self.systemd, self.bin, self.proc):
+        self.units = os.path.join(self.home, self.UNITS)
+        self.unit, self.root = os.path.join(self.units, self.UNIT), os.path.join(self.home, ".local/share/herdr-t3-threads")
+        self.manager, self.bin, self.proc = (os.path.join(self.home, each) for each in ("manager", "bin", "proc"))
+        for folder in (self.manager, self.bin, self.proc):
             os.mkdir(folder)
-        with open(os.path.join(self.bin, "systemctl"), "w", encoding="utf-8") as file:
-            file.write(f'#!/bin/sh\nexec "{sys.executable}" "{TEST}/false_systemctl.py" "$@"\n')
+        self.put_tool(f'exec "{sys.executable}" "{TEST}/false_{self.TOOL}.py" "$@"')
+        self.run_as_on(self.PLATFORM)
+        self.env = {**self.core.env, "HOME": self.home, "FALSE_MANAGER": self.manager, "PATH": f"{self.bin}:{os.environ['PATH']}"}
+        self.addCleanup(self.end_service)
+
+    def put_tool(self, script):
+        with open(os.path.join(self.bin, self.TOOL), "w", encoding="utf-8") as file:
+            file.write(f"#!/bin/sh\n{script}\n")
         os.chmod(file.name, 0o755)
-        self.env = {**self.core.env, "HOME": self.home, "FALSE_SYSTEMD": self.systemd, "PATH": f"{self.bin}:{os.environ['PATH']}"}
-        self.addCleanup(self.systemctl, "disable", "--now", UNIT)
 
-    def systemctl(self, *words):
+    def tool(self, *words):
         self.fail_at()
-        subprocess.run([os.path.join(self.bin, "systemctl"), "--user", *words], env=self.env, check=True)
+        return subprocess.run([os.path.join(self.bin, self.TOOL), *words], env=self.env, capture_output=True).returncode
 
-    def fail_at(self, *verbs):
-        with open(os.path.join(self.systemd, "fail"), "w", encoding="utf-8") as file:
-            file.write(" ".join(verbs))
+    def fail_at(self, *steps):
+        """Let steps of the service manager fail: a name of VERBS, `once` or `then-all`."""
+        with open(os.path.join(self.manager, "fail"), "w", encoding="utf-8") as file:
+            file.write(" ".join(self.VERBS.get(each, each) for each in steps))
+
+    def no(self, step):
+        """Give the error of a step that fails."""
+        return f"no {self.VERBS[step]} today"
 
     def assertInCharge(self, before):
-        """The files are the ones of before, and systemd read the unit file again."""
+        """The files are the ones of before, and the service manager read the unit file again."""
         self.assertEqual(self.files(), before)
-        self.assertEqual(text_of(self.systemd, UNIT), text_of(self.unit))
+        self.assertEqual(text_of(self.manager, self.UNIT), text_of(self.unit))
 
     def click(self, step, mod=(PROGRAM, SOURCES), code=SET_UP, **options):
         """Start one step of the panel."""
         # The computer that runs the tests can have a T3 Code. A folder of the test takes the place of /proc.
         code = code.replace("sys.exit(module.main", f"sys.modules['reader'].PROC = {self.proc!r}; sys.exit(module.main")
+        code = f"import sys; sys.platform = {self.PLATFORM!r}\n{code}"
         program, files = mod
         given = json.dumps({"sources": list(files.items()), "input": {"do": step, "program": program, **options}})
         return subprocess.Popen([sys.executable, "-I", "-c", code, *(given[at:at + 100000] for at in range(0, len(given), 100000))],
@@ -133,9 +203,13 @@ class InstallTest(SidebarTest):
         self.assertEqual(answer["state"], "ok", answer)
         return answer["service"]
 
-    def calls(self, verb=""):
-        path = os.path.join(self.systemd, "calls")
-        return [line for line in text_of(path).splitlines() if line.startswith(verb)] if os.path.exists(path) else []
+    def calls(self):
+        path = os.path.join(self.manager, "calls")
+        return text_of(path).splitlines() if os.path.exists(path) else []
+
+    def starts(self):
+        """Tell how many times the service manager started the service."""
+        return sum(line.split()[0] == self.VERBS["restart"] for line in self.calls())
 
     def killed_after(self, name):
         """Give the program of the panel, which ends with `kill -9` after it deletes a file or a link with this name. It deletes by the alphabet."""
@@ -172,7 +246,7 @@ sys.exit(module.main""")
         self.until(set(thread_ids), lambda: set(self.rows()))
 
 
-class Install(InstallTest):
+class InstallRules(InstallTest):
     def test_one_click_shows_the_rows_and_puts_the_complete_program_there(self):
         service = self.install(url="https://t3.example.com")
         self.assertRows("a")
@@ -187,14 +261,14 @@ class Install(InstallTest):
         self.install()
         before = self.files()
         self.install()
-        self.assertEqual((self.files(), len(self.calls("restart"))), (before, 1))
+        self.assertEqual((self.files(), self.starts()), (before, 1))
 
     def test_two_windows_at_the_same_time_give_one_program(self):
         clicks = [self.click("install", data="~/.t3", url=None, detect=True) for _ in range(4)]
         for each in clicks:
             self.assertEqual(self.answer(each)["service"]["runs"], True)
         self.assertRows("a")
-        self.assertEqual((len(self.calls("restart")), len(self.programs()), len(os.listdir(self.root))), (1, 1, 2))
+        self.assertEqual((self.starts(), len(self.programs()), len(os.listdir(self.root))), (1, 1, 2))
 
     def test_files_of_two_versions_are_never_installed(self):
         """This happens while somebody copies the folder of the mod."""
@@ -248,7 +322,7 @@ sys.exit(module.main""")
             with self.subTest(step):
                 self.fail_at("restart", "once")
                 answer = self.answer(self.click(step, mod, code=self.full_at(writes + 1, ">="), **{"detect": False} if step == "change" else {}))
-                self.assertIn("no restart today", answer["reason"])
+                self.assertIn(self.no("restart"), answer["reason"])
                 self.assertInCharge(before)
                 self.assertEqual(len(self.programs()), 1)
 
@@ -261,7 +335,7 @@ sys.exit(module.main""")
         self.addCleanup(os.chmod, self.root, 0o700)
         answer = self.do("change", detect=False)
         os.chmod(self.root, 0o700)
-        self.assertIn("no restart today", answer["reason"])
+        self.assertIn(self.no("restart"), answer["reason"])
         self.assertInCharge(before)
         self.assertEqual(len(self.programs()), 1)
 
@@ -287,14 +361,14 @@ sys.exit(module.main""")
                 folder = os.path.join(self.home, "kept")
                 if is_link:
                     os.mkdir(folder)
-                    os.rename(self.unit, os.path.join(folder, UNIT))
-                    os.symlink(os.path.join(folder, UNIT), self.unit)
+                    os.rename(self.unit, os.path.join(folder, self.UNIT))
+                    os.symlink(os.path.join(folder, self.UNIT), self.unit)
                 with self.click("change", code=self.kill_at(number), detect=False) as process:
                     process.communicate(timeout=20)
                 answer = self.do("remove")
                 self.assertEqual((process.returncode, answer["state"], self.files(), self.programs()), (-9, "ok", {}, []), answer)
                 if is_link:
-                    self.assertEqual(os.listdir(folder), [UNIT], "only the file of the person")
+                    self.assertEqual(os.listdir(folder), [self.UNIT], "only the file of the person")
                     shutil.rmtree(folder)
 
     def test_a_copy_of_the_unit_file_that_the_person_made_stays(self):
@@ -304,7 +378,7 @@ sys.exit(module.main""")
                     self.install()
                     unit = self.unit
                     if is_link:
-                        unit = os.path.join(self.home, UNIT)
+                        unit = os.path.join(self.home, self.UNIT)
                         os.rename(self.unit, unit)
                         os.symlink(unit, self.unit)
                     copies = [unit + end for end in (".old", ".new", ".old.new")]
@@ -319,7 +393,7 @@ sys.exit(module.main""")
     def test_a_full_disk_does_not_bring_an_older_copy_back(self):
         """A step that was killed can leave its copy of the unit file. The next step must not use that copy."""
         self.install()
-        killed = SET_UP.replace("sys.exit(module.main", "import os\nmodule.service.systemctl = lambda *words, **more: os.kill(os.getpid(), 9) if words[0] == 'daemon-reload' else None\nsys.exit(module.main")
+        killed = SET_UP.replace("sys.exit(module.main", "import os\nmodule.service.manager.reload = lambda: os.kill(os.getpid(), 9)\nsys.exit(module.main")
         with self.click("change", code=killed, detect=False) as process:
             process.communicate(timeout=20)
         self.assertEqual((process.returncode, "--no-detect" in text_of(self.unit)), (-9, True))
@@ -333,7 +407,7 @@ sys.exit(module.main""")
         self.addCleanup(os.chmod, self.root, 0o700)
         self.assertEqual(self.do("change", detect=False).get("service", {}).get("detect"), False)
         self.fail_at("restart", "once")
-        self.assertIn("no restart today", self.do("change", detect=True)["reason"])
+        self.assertIn(self.no("restart"), self.do("change", detect=True)["reason"])
 
     def test_the_files_of_a_step_that_was_killed_can_go_away_without_an_install(self):
         with self.click("install", code=self.kill_at(len(SOURCES) + 3), data="~/.t3") as process:
@@ -360,7 +434,7 @@ sys.exit(module.main""")
         self.install(url="https://t3.example.com", detect=False)
         before = self.files()
         service = self.install(url=None, detect=True)
-        self.assertEqual((service["url"], service["detect"], self.files(), len(self.calls("restart"))), ("https://t3.example.com", False, before, 1))
+        self.assertEqual((service["url"], service["detect"], self.files(), self.starts()), ("https://t3.example.com", False, before, 1))
 
     def test_a_program_that_does_not_start_leaves_nothing(self):
         answer = self.answer(self.click("install", BROKEN, code=SHORT, data="~/.t3", detect=True))
@@ -369,7 +443,7 @@ sys.exit(module.main""")
     def test_a_link_in_place_of_the_unit_file_stays_a_link(self):
         """Some people keep the files of their home in another folder, for example in a repository."""
         self.install()
-        kept = os.path.join(self.home, UNIT)
+        kept = os.path.join(self.home, self.UNIT)
         os.rename(self.unit, kept)
         os.symlink(kept, self.unit)
         self.assertEqual(self.do("change", detect=False)["service"]["detect"], False)
@@ -386,7 +460,7 @@ sys.exit(module.main""")
 
     @unittest.skipIf(os.getuid() == 0, "root can write everywhere")
     def test_without_permission_the_answer_names_the_folder(self):
-        for folder in (".local/share", ".config"):
+        for folder in (".local/share", self.UNITS.split("/")[0]):
             with self.subTest(folder):
                 path = os.path.join(self.home, folder)
                 os.makedirs(path, exist_ok=True)
@@ -399,11 +473,11 @@ sys.exit(module.main""")
                 self.assertEqual((self.files(), os.path.exists(self.root)), ({}, False))
 
     def test_an_error_of_systemd_leaves_nothing(self):
-        for verb in ("list-units", "daemon-reload", "enable", "restart"):
+        for verb in [each for each in ("check", "reload", "enable", "restart") if each in self.VERBS]:
             with self.subTest(verb):
                 self.fail_at(verb)
                 answer = self.do("install", data="~/.t3")
-                self.assertEqual((answer["state"], f"no {verb} today" in answer["reason"]), ("failed", True))
+                self.assertEqual((answer["state"], self.no(verb) in answer["reason"]), ("failed", True))
                 self.assertEqual((self.files(), self.programs(), os.path.exists(self.root)), ({}, [], False))
 
     def test_a_program_in_a_terminal_must_end_first(self):
@@ -414,13 +488,13 @@ sys.exit(module.main""")
 
     def test_a_service_that_another_person_wrote_stays(self):
         os.makedirs(self.units)
-        for text in ("[Service]\nExecStart=/usr/bin/something else\n", "[Service]\n", "[Service]\nExecStart=/bin/sh \"-c\" \"exec \\\"$$@\\\"\" \"sh\" \"python3\" \"/a/other.py\" \"run\"\n"):
+        for text in self.STRANGE:
             with open(self.unit, "w", encoding="utf-8") as file:
                 file.write(text)
             self.assertEqual(self.do("look")["service"]["kind"], "unknown")
             for step in ("install", "remove"):
                 self.assertEqual(self.do(step, data="~/.t3")["title"], "Another service has this name")
-            self.assertEqual(self.files(), {f".config/systemd/user/{UNIT}": text})
+            self.assertEqual(self.files(), {f"{self.UNITS}/{self.UNIT}": text})
 
     def test_a_directory_without_t3_code_is_refused(self):
         self.assertEqual(self.do("install", data="~/nothing")["title"], "T3 Code not found")
@@ -430,29 +504,30 @@ sys.exit(module.main""")
         self.assertEqual(self.files(), before)
 
 
-class Look(InstallTest):
+class LookRules(InstallTest):
     def test_a_look_changes_nothing(self):
         shutil.rmtree(os.path.join(self.home, ".local"))
         answer = self.do("look")
-        self.assertEqual((answer["service"], answer["has_systemd"]), (None, True))
-        self.assertEqual((self.files(), os.path.exists(os.path.join(self.home, ".local")), self.calls()), ({}, False, [f"list-units {UNIT}"]))
+        self.assertEqual((answer["service"], answer["manager"], answer["trouble"]), (None, self.KIND, None))
+        self.assertEqual((self.files(), os.path.exists(os.path.join(self.home, ".local")), self.calls()), ({}, False, self.FIRST))
 
-    def test_without_systemd_the_answer_says_so(self):
-        self.fail_at("list-units")
+    def test_without_an_answer_of_the_service_manager_the_look_says_so(self):
+        self.fail_at("check")
         answer = self.do("look")
-        self.assertEqual((answer["has_systemd"], answer["systemd"]), (False, f"systemctl --user list-units {UNIT} failed: no list-units today"))
+        command = f"{self.TOOL} --user {self.FIRST[0]}" if self.TOOL == "systemctl" else f"{self.TOOL} {self.FIRST[0]}"
+        self.assertEqual(answer["trouble"], f"{command} failed: {self.no('check')}")
         self.env["PATH"] = os.path.join(self.home, "nothing")
         answer = self.do("look")
-        self.assertEqual((answer["has_systemd"], answer["systemd"]), (False, ""), "the panel must not name a command to type")
+        self.assertEqual(answer["trouble"], "", "the panel must not name a command to type")
 
-    def test_a_look_has_an_answer_in_time_if_systemd_has_none(self):
-        with open(os.path.join(self.bin, "systemctl"), "w", encoding="utf-8") as file:
-            file.write('#!/bin/sh\n[ "$2" != list-units ] || exec sleep 60\n')
+    def test_a_look_has_an_answer_in_time_if_the_service_manager_has_none(self):
+        self.addCleanup(self.put_tool, "exit 1")  # Nothing runs, and the clean-up must not wait too.
+        self.put_tool('case "$1 $2" in "print "*|*" list-units") exec sleep 60;; esac')
         limit, begin = int(re.search(r'=== "look" \? (\d+)', text_of(MOD, "run.js"))[1]) / 1000, time.monotonic()
         answer = self.do("look")
         self.assertLess(time.monotonic() - begin, limit / 2 + 1, "the rest of the time is for the way to another machine")
-        self.assertEqual((answer["has_systemd"], [each["path"] for each in answer["directories"]]), (False, ["~/.t3"]))
-        self.assertIn("gave no answer in", answer["systemd"])
+        self.assertEqual([each["path"] for each in answer["directories"]], ["~/.t3"])
+        self.assertIn("gave no answer in", answer["trouble"])
 
     def open_in(self, *folders):
         """Let a program have the databases in these folders open."""
@@ -477,7 +552,7 @@ class Look(InstallTest):
         self.assertEqual(self.do("look")["directories"], [{"path": "~/link", "runs": True}])
 
 
-class Moves(InstallTest):
+class MovesRules(InstallTest):
     def clone(self, *options, place="clone", **environment):
         """Set the service up from a clone, as an earlier version did."""
         clone = os.path.join(self.home, place)
@@ -490,8 +565,7 @@ class Moves(InstallTest):
     def test_the_mod_takes_over_a_service_from_a_clone_with_all_its_options(self):
         given = {"CLAUDE_CONFIG_DIR": "/a  $b 100% \"c\"", "HERMES_HOME": "/h"}
         clone = self.clone("--data", self.t3.data, "--url", "https://t3.example.com/a%20b$c", "--no-detect", **given)
-        with open(self.unit, "a", encoding="utf-8") as file:
-            file.write("# A line of the person\nEnvironment=MINE=1\n")
+        self.add_own_value()
         before, code = text_of(self.unit), {name: text_of(clone, name) for name in os.listdir(clone) if name.endswith(".py")}
         service = self.do("look")["service"]
         self.assertEqual((service["kind"], service["path"], service["runs"], service["version"], service["is_old"]), ("other", "~/clone", True, None, False))
@@ -510,7 +584,7 @@ class Moves(InstallTest):
         self.clone()
         for each in [self.click("install") for _ in range(3)]:
             self.assertEqual(self.answer(each)["service"]["kind"], "own")
-        self.assertEqual((len(self.calls("restart")), self.programs()), (2, [os.path.join(self.root, "current")]))
+        self.assertEqual((self.starts(), self.programs()), (2, [os.path.join(self.root, "current")]))
 
     def test_a_clone_and_other_files_in_the_folder_of_the_program_stay(self):
         """A person can have made the clone in the same folder. The set-up must delete only what it made."""
@@ -613,7 +687,7 @@ class Moves(InstallTest):
         self.install()
         real = os.path.realpath(os.path.join(self.root, "current"))
         subprocess.run([sys.executable, os.path.join(real, "sidebar.py"), "setup"], env=self.env, capture_output=True, check=True)
-        for number, verb in enumerate(("restart", "list-units")):
+        for number, verb in enumerate(("restart", "check")):
             self.fail_at(verb, "once")
             self.assertEqual(self.do("install", version(f"1.9.{number}"))["state"], "failed")
             self.assertEqual((self.programs(), os.path.exists(os.path.join(real, "sidebar.py"))), ([real], True))
@@ -666,13 +740,13 @@ class Moves(InstallTest):
     def test_a_take_over_that_fails_leaves_the_clone_in_charge(self):
         clone = self.clone()
         before = self.files()
-        for verb in ("daemon-reload", "enable", "restart"):
+        for verb in [each for each in ("reload", "enable", "restart") if each in self.VERBS]:
             with self.subTest(verb):
                 self.fail_at(verb, "once")
                 self.assertEqual(self.do("install")["state"], "failed")
                 self.assertEqual(self.programs(), [clone])
                 self.assertEqual(os.path.exists(self.root), False)
-                if verb != "daemon-reload":  # systemd did not read a new file.
+                if verb != "reload":  # systemd did not read a new file.
                     self.assertInCharge(before)
         self.assertEqual(self.files(), before)
 
@@ -692,7 +766,7 @@ class Moves(InstallTest):
         self.assertEqual((self.do("install")["title"], self.files()), ("The other copy is newer", before))
 
 
-class Update(InstallTest):
+class UpdateRules(InstallTest):
     def test_only_a_newer_mod_replaces_the_program(self):
         self.install(url="https://t3.example.com", detect=False)
         unit = text_of(self.unit)
@@ -703,7 +777,7 @@ class Update(InstallTest):
                 self.assertIn(f"# {has}\n", text_of(self.root, "current", "sidebar.py"))
                 self.assertEqual((len(self.programs()), len(os.listdir(self.root)), text_of(self.unit)), (1, 2, unit))
         self.assertRows("a")
-        self.assertEqual(len(self.calls("restart")), 3, "the older mod did not stop the program")
+        self.assertEqual(self.starts(), 3, "the older mod did not stop the program")
 
     def test_other_files_with_the_same_version_wait_for_a_click(self):
         """Without this rule, two apps with different files replace the program of each other."""
@@ -721,12 +795,12 @@ class Update(InstallTest):
         self.install()
         for each in [self.click("update", version("1.9.0", pi="# new\n")) for _ in range(3)]:
             self.assertEqual(self.answer(each)["service"]["version"], "1.9.0")
-        self.assertEqual((len(self.calls("restart")), len(self.programs())), (2, 1))
+        self.assertEqual((self.starts(), len(self.programs())), (2, 1))
 
     def test_an_update_that_fails_goes_back_to_the_program_that_worked(self):
         self.install()
         before = self.files()
-        for verb in ("daemon-reload", "enable"):
+        for verb in [each for each in ("reload", "enable") if each in self.VERBS]:
             with self.subTest(verb):
                 self.fail_at(verb)
                 self.assertEqual(self.do("update", version("1.9.0", pi="# new\n"))["state"], "failed")
@@ -743,8 +817,8 @@ class Update(InstallTest):
             self.assertInCharge(before)
             self.assertRows("a")
         self.assertEqual(self.do("look")["service"]["version"], PROGRAM["version"])
-        first, *others = text_of(self.systemd, "started").splitlines()
-        self.assertEqual(others[1::2], [first] * 2, "the link goes back before systemd starts the program again")
+        first, *others = text_of(self.manager, "started").splitlines()
+        self.assertEqual(others[1::2], [first] * 2, "the link goes back before the service starts the program again")
 
     def test_a_slow_first_read_that_fails_is_not_a_good_update(self):
         self.install()
@@ -856,8 +930,9 @@ class Update(InstallTest):
         with self.click("update", version("1.9.0", threads=MOODY), code=KILLED) as process:
             process.communicate(timeout=20)
         with open(os.path.join(self.home, "bad"), "w", encoding="utf-8"):
-            self.until("T3 Code version not supported", lambda: self.do("look")["service"]["now"]["title"])
-        self.systemctl("restart", UNIT)  # Also a new process of that program does not forget it.
+            # The program reads every 5 seconds.
+            self.until("T3 Code version not supported", lambda: self.do("look")["service"]["now"]["title"], seconds=10)
+        self.restart_by_hand()  # Also a new process of that program does not forget it.
         self.until("T3 Code version not supported", lambda: self.do("look")["service"]["now"]["title"])
         self.assertEqual(self.do("update", CRASHING)["state"], "failed")
         self.assertEqual((self.do("look")["service"]["version"], len(self.programs()), len(os.listdir(self.root))), ("1.9.0", 1, 2))
@@ -949,7 +1024,7 @@ sys.exit(module.main""")
         self.install()
         before = self.files()
         self.fail_at("enable", "then-all")
-        self.assertIn("no enable today", self.do("change", detect=False)["reason"])
+        self.assertIn(self.no("enable"), self.do("change", detect=False)["reason"])
         self.assertEqual(self.files(), before)
 
     def test_an_update_that_was_killed_before_the_restart_ends_the_next_time(self):
@@ -965,15 +1040,15 @@ sys.exit(module.main""")
 
     def test_a_change_of_one_option_keeps_the_others_and_the_files(self):
         self.install(url="https://t3.example.com")
-        for options, words in (({"detect": False}, '"--url" "https://t3.example.com" "--no-detect"\n'), ({"url": None}, '"--no-detect"\n'), ({"detect": True}, f'"{self.t3.data}"\n')):
+        for options, words in (({"detect": False}, ["--url", "https://t3.example.com", "--no-detect"]), ({"url": None}, ["--no-detect"]), ({"detect": True}, [])):
             with self.subTest(options):
                 # An older mod can change the options of a newer program, but not its files.
                 self.assertEqual(self.do("change", version("0.1.0", pi="# old\n"), **options)["service"]["version"], PROGRAM["version"])
-                self.assertIn(words, text_of(self.unit))
+                self.assertEqual(self.words()[3:], ["--data", self.t3.data, *words])
         self.assertRows("a")
 
 
-class Remove(InstallTest):
+class RemoveRules(InstallTest):
     def test_remove_leaves_no_unit_no_files_and_no_rows_but_keeps_the_records(self):
         self.install()
         self.assertRows("a")
@@ -987,11 +1062,11 @@ class Remove(InstallTest):
     def test_a_remove_that_fails_keeps_the_program(self):
         self.install()
         before = self.files()
-        self.fail_at("disable")
+        self.fail_at("stop")
         self.assertEqual((self.do("remove")["state"], self.files(), len(self.programs())), ("failed", before, 1))
-        # Now the service ends, but systemd does not read the folder again. The files must not stay.
-        self.fail_at("daemon-reload")
-        self.assertEqual((self.do("remove")["state"], self.files(), self.programs()), ("failed", {}, []))
+        if "reload" in self.VERBS:  # Now the service ends, but systemd does not read the folder again. The files must not stay.
+            self.fail_at("reload")
+            self.assertEqual((self.do("remove")["state"], self.files(), self.programs()), ("failed", {}, []))
         self.fail_at()
         self.assertEqual(self.do("remove")["state"], "ok")
 
@@ -999,6 +1074,167 @@ class Remove(InstallTest):
         self.install()
         result = subprocess.run([sys.executable, os.path.join(self.root, "current/sidebar.py"), "remove"], env=self.env, capture_output=True, text=True)
         self.assertEqual((result.returncode, self.files(), os.path.exists(self.root)), (0, {}, False), result.stderr)
+
+
+class OnMac(Launchd, InstallTest):
+    """What only launchd does."""
+
+    LABEL = "herdr-t3-threads"
+
+    def values(self):
+        with open(self.unit, "rb") as file:
+            return plistlib.load(file)
+
+    def job(self, domain):
+        """Give what the false launchd says about the job, or None."""
+        result = subprocess.run([os.path.join(self.bin, self.TOOL), "print", f"{domain}/{self.LABEL}"], env=self.env, capture_output=True, text=True)
+        return result.stdout if result.returncode == 0 else None
+
+    def command(self, word):
+        """Run a command of the installed program."""
+        result = subprocess.run([sys.executable, os.path.join(self.root, "current/sidebar.py"), word], env=self.env, capture_output=True, text=True)
+        return result.stdout + result.stderr
+
+    def test_the_property_list_starts_the_program_after_each_login_and_each_end(self):
+        self.env.update(HERMES_HOME="/a  <b> & \"c\" 'd' $e", XDG_RUNTIME_DIR="/run of mine", UNKNOWN="x")
+        self.install()
+        values = self.values()
+        self.assertEqual((values["Label"], values["RunAtLoad"], values["KeepAlive"], values["LimitLoadToSessionType"]), (self.LABEL, True, True, ["Aqua", "Background"]))
+        self.assertEqual(values["EnvironmentVariables"], {"HC_SESSION": "test", "HC_TERMINAL_SOCKET": self.core.path, "HERMES_HOME": self.env["HERMES_HOME"], "XDG_RUNTIME_DIR": "/run of mine"})
+        self.assertEqual(values["ProgramArguments"][1:], [os.path.join(self.root, "current/sidebar.py"), "run", "--data", self.t3.data])
+        self.assertIn("starts now and after each login at the screen.", self.command("setup"))
+
+    def test_a_person_at_the_screen_gets_the_job_in_the_domain_of_the_screen(self):
+        self.tool("login")
+        self.install()
+        self.assertRows("a")
+        self.assertEqual((bool(self.job(self.GUI)), self.job(self.USER)), (True, None))
+        self.assertEqual(self.do("change", detect=False)["service"]["runs"], True)
+        self.assertEqual((len(self.programs()), self.do("remove")["service"], self.job(self.GUI), self.programs()), (1, None, None, []))
+
+    def test_a_later_login_at_the_screen_leaves_one_job_and_one_program(self):
+        """The set-up was over SSH. At the login, launchd loads the file a second time, in the other domain."""
+        self.install()
+        self.assertRows("a")
+        self.tool("login")
+        self.until(None, lambda: self.job(self.USER), seconds=10)
+        self.until(True, lambda: self.do("look")["service"]["runs"])
+        self.assertTrue(self.job(self.GUI))
+        self.assertEqual(len(self.programs()), 1)
+        self.assertRows("a")
+        self.do("remove")
+        self.assertEqual((self.job(self.GUI), self.programs(), self.files()), (None, [], {}))
+
+    def test_after_a_restart_without_a_login_the_panel_says_so_and_can_start_it(self):
+        self.install()
+        self.assertEqual(self.do("look")["service"]["waits"], False)
+        self.tool("reboot")
+        self.until(False, lambda: self.do("look")["service"]["runs"])
+        self.assertEqual(self.do("look")["service"]["waits"], True)
+        said = self.command("status")
+        start = re.search(r"To start it now: launchctl (bootstrap .*)", said)
+        self.assertTrue(start, said)
+        self.assertEqual(self.tool(*shlex.split(start[1])), 0, "the command in the text must work")
+        self.assertRows("a")
+        self.tool("reboot")
+        self.assertEqual(self.do("install")["service"]["runs"], True)
+        self.assertRows("a")
+
+    def test_a_program_that_ended_is_not_a_job_that_waits_for_a_login(self):
+        self.install()
+        os.kill(int(json.loads(text_of(self.folder, "status.json"))["process"].split()[1]), 9)
+        self.until(False, lambda: self.do("look")["service"]["runs"])
+        self.assertEqual(self.do("look")["service"]["waits"], False)
+        self.assertIn("It starts again in a few seconds", self.command("status"))
+
+    def test_a_job_of_another_file_with_our_label_stays(self):
+        os.makedirs(self.units)
+        mine = os.path.join(self.units, "mine.plist")
+        with open(mine, "wb") as file:
+            plistlib.dump({"Label": self.LABEL, "ProgramArguments": ["/bin/sleep", "60"], "KeepAlive": True, "LimitLoadToSessionType": "Background"}, file)
+        self.assertEqual(self.tool("bootstrap", self.USER, mine), 0)
+        before = self.files(), self.job(self.USER)
+        answer = self.do("install", data="~/.t3")
+        self.assertEqual((answer["state"], "mine.plist" in answer["reason"]), ("failed", True), answer)
+        self.assertEqual((self.files(), self.job(self.USER)), before)
+
+    def test_a_job_that_somebody_switched_off_starts_after_a_click(self):
+        with open(os.path.join(self.manager, "disabled"), "w", encoding="utf-8") as file:
+            file.write(self.LABEL)
+        self.install()
+        self.assertRows("a")
+
+    def test_a_binary_property_list_is_still_ours_and_keeps_the_values_of_the_person(self):
+        """`defaults write` and `plutil` can write this form."""
+        self.install()
+        with open(self.unit, "wb") as file:
+            plistlib.dump({**plistlib.loads(text_of(self.manager, self.UNIT).encode()), "Nice": 13, "Mine": "<&"}, file, fmt=plistlib.FMT_BINARY)
+        self.assertEqual(self.do("look")["service"]["kind"], "own")
+        with open(self.unit, "rb") as file:
+            before = file.read()
+        self.fail_at("restart", "once")
+        self.assertIn(self.no("restart"), self.do("change", detect=False)["reason"])
+        with open(self.unit, "rb") as file:
+            self.assertEqual(file.read(), before, "the way back changes no byte")
+        self.assertEqual(self.do("change", detect=False)["service"]["detect"], False)
+        self.assertEqual([self.values()[name] for name in ("Nice", "Mine")], [13, "<&"])
+        self.assertEqual((self.do("remove")["service"], self.files()), (None, {}))
+
+    def test_the_panel_shows_the_error_of_a_program_that_does_not_start(self):
+        """macOS has no journal, so a file has the errors. It goes away with the program."""
+        log = os.path.join(self.home, ".local/state/herdr-t3-threads/service.log")
+        answer = self.answer(self.click("install", BROKEN, code=SHORT, data="~/.t3"))
+        self.assertEqual((answer["title"], answer["reason"], os.path.exists(log)), ("The new program did not start", "broken", False))
+        self.install()
+        self.assertTrue(os.path.exists(log))
+        self.do("remove")
+        self.assertFalse(os.path.exists(log))
+
+    def test_the_file_with_the_errors_does_not_grow_without_an_end(self):
+        self.install()
+        log = os.path.join(self.home, ".local/state/herdr-t3-threads/service.log")
+        for size, stays in ((1000, True), (200000, False)):
+            with self.subTest(size):
+                with open(log, "w", encoding="utf-8") as file:
+                    file.write("x" * size)
+                self.restart_by_hand()
+                self.until(True, lambda: self.do("look")["service"]["runs"])
+                self.assertEqual(os.path.getsize(log) >= size, stays)
+
+    def test_the_program_finds_the_socket_of_herdr_core_without_a_variable(self):
+        """The places are the ones of herdr-core 0.1.23 on macOS."""
+        for given, path in (({}, ".local/state/herdr-core/default/default.sock"), ({"HC_SESSION": "work"}, ".local/state/herdr-core/work/work.sock"),
+                            ({"XDG_STATE_HOME": f"{self.home}/state"}, "state/herdr-core/default/default.sock"),
+                            ({"XDG_RUNTIME_DIR": f"{self.home}/run", "HC_SESSION": "work"}, "run/herdr-core/work.sock")):
+            with self.subTest(given):
+                env = {**{name: each for name, each in self.env.items() if not name.startswith(("HC_", "XDG_"))}, **given}
+                said = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {MOD!r}); import service; print(service.socket_of_core())"], env=env, capture_output=True, text=True)
+                self.assertEqual(said.stdout.strip(), os.path.join(self.home, path), said.stderr)
+
+    def test_the_service_uses_the_name_of_python_that_an_update_of_homebrew_keeps(self):
+        real, link = os.path.join(self.home, "Cellar/python3.13"), os.path.join(self.home, "brew/python3")
+        for path in (real, link):
+            os.makedirs(os.path.dirname(path))
+        os.symlink(sys.executable, real)
+        os.symlink(real, link)
+        code = "import sys; sys.path.insert(0, {!r}); import launchd; launchd.PYTHONS = {!r}; sys.executable = {!r}; print(launchd.python())"
+        for own, expected in ((real, link), ("/bin/sh", "/bin/sh")):
+            said = subprocess.run([sys.executable, "-c", code.format(MOD, ("/no/such/python3", link), own)], capture_output=True, text=True)
+            self.assertEqual(said.stdout.strip(), expected, said.stderr)
+
+    @unittest.skipUnless(shutil.which("lsof"), "needs lsof")
+    def test_without_proc_a_look_finds_a_directory_that_a_program_has_open(self):
+        self.proc = os.path.join(self.home, "no-proc")
+        other = os.path.join(self.home, "data", "my  t3")
+        os.makedirs(os.path.join(other, "userdata"))
+        shutil.copy(self.t3.database, os.path.join(other, "userdata"))
+        code = "import sys, time; file = open(sys.argv[1]); print(flush=True); time.sleep(60)"
+        process = subprocess.Popen([sys.executable, "-c", code, os.path.join(other, "userdata/statev2.sqlite")], stdout=subprocess.PIPE)
+        for each in (process.stdout.close, process.wait, process.kill):
+            self.addCleanup(each)
+        process.stdout.readline()
+        # lsof gives the path without links, and the folder for temporary files can have a link in its path.
+        self.assertIn(os.path.realpath(other), [os.path.realpath(os.path.expanduser(each["path"].replace("~", self.home))) for each in self.do("look")["directories"] if each["runs"]])
 
 
 class Files(unittest.TestCase):
@@ -1012,7 +1248,14 @@ class Files(unittest.TestCase):
         self.assertEqual((result.returncode, result.stderr), (1, "Python %d.%d is too old\n" % sys.version_info[:2]))
 
 
-del SidebarTest, InstallTest  # They have no tests.
+# Each rule is good for both service managers.
+for rules in (InstallRules, LookRules, MovesRules, UpdateRules, RemoveRules):
+    for manager in (Systemd, Launchd):
+        name = f"{rules.__name__[:-5]}With{manager.__name__}"
+        globals()[name] = type(name, (manager, rules), {"__module__": __name__})
+del rules, manager, name
+# They have no tests, or not the ones of a service manager.
+del SidebarTest, InstallTest, InstallRules, LookRules, MovesRules, UpdateRules, RemoveRules
 
 
 if __name__ == "__main__":

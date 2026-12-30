@@ -49,17 +49,17 @@ When there is no list, the panel has a 13px title and a 12px `muted` text: no ac
 
 **The set-up** takes the place of the list. It has 16px at the sides and 12px between its parts. A title is 14px, a text is 12 or 12.5px in `muted`, and a reason from a program is 11px in `dim`. A button is 30px high with 8px corners. The main button has `solid` and `solid_foreground`, and all others have `raised` and a border in `input`. The screens:
 
-- **The offer.** What the rows are, what the button installs and on which machine, **Turn on** and **Not now**. Below that are the options: a switch for the session logs, the machine, the directory of T3 Code and the web address. Each option is one line with its value, and **Change** at the right. If something ended an earlier step, for example a power cut, a line offers to delete its files. T3 Code not found, no systemd and **Which T3 Code?** have the same line.
+- **The offer.** What the rows are, what the button installs and on which machine, **Turn on** and **Not now**. Below that are the options: a switch for the session logs, the machine, the directory of T3 Code and the web address. Each option is one line with its value, and **Change** at the right. If something ended an earlier step, for example a power cut, a line offers to delete its files. T3 Code not found, no service manager and **Which T3 Code?** have the same line.
 - **Where is T3 Code?** One card for each machine, with what the panel found there and a chevron, or "In use" at the machine of now. It shows only if more than one machine can be right, or none.
 - **Which T3 Code?** One card for each directory, and a field for another one.
-- **The state.** A `raised` box with what the program does now, the last problem, the same options, **Remove…** and the version. For a program from another folder, it has **Use the copy of this mod**. After an update that failed, it has **Update the program**. The button that confirms a remove has its text in `blocked`.
-- **A problem.** T3 Code not found, Python 3 not found, Python is too old, no systemd, or cannot reach the machine. Each one says what to do, and has a button to look again and a way to choose another machine.
+- **The state.** A `raised` box with what the program does now, the last problem, the same options, **Remove…** and the version. On a Mac that restarted, the text says that only a login at the screen starts the program, and **Start it again** starts it now. For a program from another folder, it has **Use the copy of this mod**. After an update that failed, it has **Update the program**. The button that confirms a remove has its text in `blocked`.
+- **A problem.** T3 Code not found, Python 3 not found, Python is too old, no systemd or launchd, or cannot reach the machine. Each one says what to do, and has a button to look again and a way to choose another machine.
 
 ## How it behaves
 
 In the sidebar:
 
-- The program is a service of systemd. It starts after each login, and needs no tab. If herdr-core is not there, it waits.
+- The program is a service of systemd, or of launchd on a Mac. It starts after each login, on a Mac only after a login at the screen, and needs no tab. If herdr-core is not there, it waits.
 - A thread of Pi, Claude Code, Codex or Hermes Agent finds its agent without a command. The program reads the session logs of the agents that run now. With `--no-detect`, it reads no log.
 - The program reads T3 Code every 5 seconds. It sends a row only a change.
 - The optional tab shows what the program does now, without the last problem. Closing it removes only the rows below it.
@@ -86,10 +86,10 @@ In the set-up:
 - Nothing installs before a click, and `herdr-app check` starts no program.
 - The panel asks each machine that Herdr has. If exactly one has T3 Code, it takes that one. If a machine does not answer, it asks again the next time. It never chooses between two machines or two directories.
 - A click on **Turn on** puts the files in a new folder on the machine with T3 Code, changes one link to it, and starts the service. A second click, or a click in another window, waits and then finds nothing to do.
-- If a step fails, the unit file and the link go back to what they were, and the earlier program continues. A new program that ends before its first read, or has no complete read in 20 seconds, is such a failure too. An error or a wait for Herdr is not a read. Only the first program on a machine can stay without a read, because there is nothing to go back to. The panel shows the first error.
+- If a step fails, the file of the service and the link go back to what they were, and the earlier program continues. A new program that ends before its first read, or has no complete read in 20 seconds, is such a failure too. An error or a wait for Herdr is not a read. Only the first program on a machine can stay without a read, because there is nothing to go back to. The panel shows the first error.
 - When the panel opens and the installed program is older than the mod, it replaces the files and starts the program again, one time. A newer program stays.
-- A service from another folder shows its options. It changes only after a click. Then only the path of the program in the unit file changes.
-- **Remove…** asks one time. Then the service, its unit file and the files of the program are gone. The records of the threads stay, and so do all files that the panel did not make, for example a clone in the same folder.
+- A service from another folder shows its options. It changes only after a click. Then only the path of the program in the file of the service changes.
+- **Remove…** asks one time. Then the service, its file and the files of the program are gone. The records of the threads stay, and so do all files that the panel did not make, for example a clone in the same folder.
 - The choices stay after a restart of Herdr. A `settings.json` comes before them. A directory and a web address belong to one machine, and the panel never uses them for another one.
 - If a second panel or `settings.json` changes the machine or the directory, the earlier answer and open questions go away. A click on a button of the earlier choice does nothing.
 
@@ -102,8 +102,9 @@ In both:
 
 One folder, `mods/t3-threads`. It is a valid mod by itself.
 
-- `sidebar.py` is the program for the sidebar, and its commands. It uses two calls of herdr-core, `terminal.list` and `terminal.run`. The socket is in `HC_TERMINAL_SOCKET`, or else in `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`.
-- `service.py` writes the unit file for systemd, starts the service, and removes both.
+- `sidebar.py` is the program for the sidebar, and its commands. It uses two calls of herdr-core, `terminal.list` and `terminal.run`. The socket is in `HC_TERMINAL_SOCKET`, or else in `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`. macOS sets no `XDG_RUNTIME_DIR`, and the socket is then `~/.local/state/herdr-core/<session>/<session>.sock`.
+- `service.py` writes the file of the service, starts the service, and removes both. It has the rules, which are the same on each system.
+- `systemd.py` and `launchd.py` have the same functions. Each has only what its system does in its own way.
 - `install.py` does the steps of the panel on the machine with T3 Code: look, install, update, change, remove and clear. It answers with one JSON line.
 - `program.json` has the version of the program and the SHA-256 of each file. `test/program_json.py` writes it.
 - `threads.py` has the rule that puts a thread below an agent. The sidebar and the panel both use it.
@@ -121,11 +122,11 @@ A row is `terminal.run` with the agent as `parent`, `no_notify`, `rm` and the la
 
 The program and the tab each have a lock (`flock`) in one folder, with the address of the tab in the second one. The program reads that lock to find the tab. The name of the folder comes from the socket of herdr-core, so two programs for one socket always share the lock. The locks go away with their programs, also after `kill -9`. The status is a small JSON file in the same folder. It names the process that wrote it, so the set-up can tell a status of the earlier process from one of the new process. It also names the last program that had a complete read, because a failed update must go back to that one.
 
-The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. The input has the source of the Python files that it needs, so it also runs on another machine without a copy. It goes in parts, because Linux takes at most 128 KiB in one argument. Only terminals of Hermes give their command line.
+The panel runs `exec("sh", ["-c", find, "sh", "-I", "-c", loader, input], { on: machine })`. The script `find` starts `python3`. On a Mac, it looks for a real one first. The input has the source of the Python files that it needs, so it also runs on another machine without a copy. It goes in parts, because Linux takes at most 128 KiB in one argument. Only terminals of Hermes give their command line.
 
-For the set-up, the input also has `install.py` and all files that it installs, about 130 KB. They go to `~/.local/share/herdr-t3-threads/<version>-<random>/`. The link `current` in the same folder names the one in use, and the unit file has the path of that link. A lock (`flock`) lets only one set-up run at a time.
+For the set-up, the input also has `install.py` and all files that it installs, about 130 KB. They go to `~/.local/share/herdr-t3-threads/<version>-<random>/`. The link `current` in the same folder names the one in use, and the file of the service has the path of that link. A lock (`flock`) lets only one set-up run at a time.
 
-Each of these folders has a file `.installed` with the name of the folder in it. It is the first file that comes and the last one that goes. Only a folder with this file, or an empty one with such a name, is a folder of the panel. A link is one of the panel only if its folder has this file. During a step, `current.old` names the earlier version, and `<unit file>.saved-by-t3-threads` is the copy of the unit file.
+Each of these folders has a file `.installed` with the name of the folder in it. It is the first file that comes and the last one that goes. Only a folder with this file, or an empty one with such a name, is a folder of the panel. A link is one of the panel only if its folder has this file. During a step, `current.old` names the earlier version, and `<service file>.saved-by-t3-threads` is the copy of the file of the service.
 
 The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads/<thread id>.json`, with a terminal or with an agent session. If there is no record, it comes from a file with the same form in the folder `found`, which `finder.py` writes. A terminal matches only if it has the start time that is in the record. A session matches only if exactly one terminal has it. If the terminal is a helper, its `parent` leads to the agent that Herdr lists.
 
@@ -136,7 +137,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - Herdr shows a child terminal only below an agent that has a tab. The program that starts the child does not need one.
 - When herdr-core restarts, the rows stay, but the connection ends. Connect again at the next read.
 - An answer that never comes also makes rows old. Give each call a limit, and end the rows at the exact time and not at the next read.
-- In a unit file, `%` and `$` have a meaning. Write `%%` and `$$`.
+- In a unit file of systemd, `%` and `$` have a meaning. Write `%%` and `$$`.
 - A row shows its name, and never the title of its terminal. A name has 1 to 32 characters of `a-z 0-9 - _ .`, belongs to one live terminal, and cannot look like an address, for example `t3`.
 - herdr-core cannot give a terminal another parent. To move a row, end it and start a new one. The old one keeps its name until herdr-core removed it, which can take more than half a second. Wait for that, or the row gets another name.
 - Ctrl+S stops the output of a terminal, and a program that prints then waits. Turn it off (`-ixon`) in each row, in the tab, and in the program itself if a person runs it in a terminal.
@@ -150,15 +151,22 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - Herdr shows `done` only after `working`. Report both, one after the other.
 - `hc wait --children` counts the rows. A report with an `id` does not count, but the sidebar does not show it.
 - A program that starts in the background can get an ignored Ctrl+C. Set its handler yourself.
-- Herdr ends each process that a command from `exec` leaves on a machine. A program that must stay needs systemd as its parent.
+- Herdr ends each process that a command from `exec` leaves on a machine. A program that must stay needs systemd or launchd as its parent.
 - Herdr loads a mod again after each file that somebody copies. For a moment, the files can be of two versions. Compare the hashes before you install them.
 - A save of any file in the folder of the mod loads the panel again. Keep choices in `setShared`, and not in a file there.
 - A link cannot change its target in one step. Make a new link beside it, and then rename it over the old one.
 - A name does not show who made a file. Put a mark in each folder that you make, and delete only folders with that mark. People make copies with `.old` at the end, so use a longer end for your own.
 - A step can end at any moment. Write the mark first and delete it last. Delete a link before its folder.
 - systemd keeps the unit file that it read. After you put an old file back, run `daemon-reload` again.
+- launchd has two domains for a person. `gui/<uid>` is there only while the person is logged in at the screen, and `user/<uid>` also over SSH. A property list is for `gui` only, unless `LimitLoadToSessionType` also has `Background`.
+- launchd loads `~/Library/LaunchAgents` only at a login at the screen, and only in `gui`. A job in `user` stays until the restart. A login at the screen then gives a second job. Let the new one end the first one.
+- `launchctl bootout` can give its answer before the program ended. A `bootstrap` at that time fails with the error 5. Wait until `launchctl print` gives the code 113.
+- launchd takes a property list of a program that does not exist, and gives no error. Look at the last exit code.
+- launchd has no log for the errors of a job. Give it `StandardErrorPath`, and keep that file small.
+- A program that launchd starts has the `PATH` `/usr/bin:/bin:/usr/sbin:/sbin`. Give the full path of Python. The path that Homebrew gives has a version in it and goes away with an update, so use the link in its `bin`.
 - A way back must not need space on the disk. Write the copy of the old file before the change, and only rename it after an error.
-- T3 Code has no file that names its data directory. A program that runs has its database open, and `/proc/<pid>/fd` shows that on Linux.
+- T3 Code has no file that names its data directory. A program that runs has its database open, and `/proc/<pid>/fd` shows that on Linux. macOS has no `/proc`. Use `lsof`, `ps` and `pgrep` there.
+- The SQLite of macOS cannot open a database in WAL mode for reading only when nobody has it open. Without a `-wal` file, use `immutable=1`.
 - Titles are text from other programs. Remove control sequences before a title goes to a terminal.
 - `on_size_change` gives pixels of the window. Divide them by `settings().zoom`.
 - `cx.open_url` accepts only http and https. A `t3code://threads/<environment>/<thread>` link needs `open` or `xdg-open`.
@@ -169,7 +177,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - T3 Code deletes `server-runtime.json` when it stops. A missing file means that it is not running. After a crash the file stays, and another program can get its `pid`. Compare `startedAt` with the start of the process, or look if it has the database open. A process that ended can still be in the list of processes, with the state `Z`.
 - The address of a terminal can be `t3`. The key of the T3 group must be a different text.
 - A Hermes process can have its `--resume` option inside the source of `python3 -c`. Read the argument list there, and do not search the text, because a prompt can have the same words. The option also keeps its first value after `/new`, so the file in `~/.hermes/terminal-sessions` comes first.
-- On macOS without the developer tools, each start of `python3` can open an install dialog. After this failure, the panel waits 60 seconds.
+- On macOS without the developer tools, `/usr/bin/python3` opens an install window. Look for another `python3`, and ask `xcode-select -p` where the tools are. Never start that file to find out. After a failure, the panel waits 60 seconds.
 - The words `t3 thread start` in a log are not a start. They can be in a prompt, a commit message, a comment or a here-document. Read the command as a shell does.
 - An agent that lists threads has their ids in its output too. Compare the time of each thread with the time of the call, and count the starts. Do not try to know what each other command prints: a shell has too many ways. One case stays: a start that fails, in a call that also prints the id of a thread that somebody else created in that same time.
 - `t3 thread start --wait` also prints the reply of the thread, which can have ids of other threads. Only the first id that T3 Code writes counts, and none if the output goes to a pipe, a file or a variable.
@@ -180,7 +188,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - A log can have hundreds of MB. Keep the position, and give each read a limit of time and each line a limit of length. The last line can be incomplete. A new log can have the name of an old one.
 - An agent can end while a slow read runs, and another one can take its terminal. Ask for the terminals again after the read, or the answer puts a row below the wrong agent.
 - Terminal addresses change when an agent resumes in another tab. Only a session follows the agent.
-- Windows does not work. macOS is not tested.
+- Windows does not work. macOS is tested on one Intel Mac over SSH, and not with Apple silicon or with the Herdr app there.
 
 ## Done when
 
@@ -195,9 +203,9 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - After Ctrl+S in the tab or in a preview, all rows still change.
 - After a remove or `kill -9`, no row is left. A second start says that the first one runs.
 - In a clean Herdr with T3 Code on this computer, and also with T3 Code on a connected machine, one click shows the rows, and nobody types a command.
-- After two clicks, or a click in two windows, there is one unit file, one program and one row for each thread.
+- After two clicks, or a click in two windows, there is one service, one program and one row for each thread.
 - A service from a clone moves into the mod with its options and its environment, and the clone does not change.
-- After **Remove…**, no unit file and no file of the program is left, and the records are there.
+- After **Remove…**, no job, no file of the service and no file of the program is left, and the records are there.
 - With a wrong directory or a changed table, there are no rows, and the panel says what is wrong.
 - With T3 Code and the agents on a remote machine, the rows show below the remote agents.
 - The panel opens from the command palette as a dialog and in a pane, and never changes the layout.

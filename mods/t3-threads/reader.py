@@ -112,8 +112,27 @@ def top_level(con, thread_id):
     return thread_id
 
 
-def connect(database):
-    return sqlite3.connect(f"file:{urllib.parse.quote(database)}?mode=ro", uri=True, isolation_level=None, timeout=2)
+def connect(database, timeout=2):
+    """Open a database to read it.
+
+    T3 Code removes the -wal file when it stops, and so does Hermes Agent. The SQLite of macOS cannot open the database without that file in
+    read-only mode. But no program has the database open then, so it is safe to read it as a file that does not change.
+    """
+    def opened(mode):
+        con = sqlite3.connect(f"file:{urllib.parse.quote(database)}?{mode}", uri=True, isolation_level=None, timeout=timeout)
+        try:
+            con.execute("pragma schema_version").fetchone()  # SQLite opens the file at the first command.
+        except sqlite3.Error:
+            con.close()
+            raise
+        return con
+
+    try:
+        return opened("mode=ro")
+    except sqlite3.OperationalError as error:
+        if "unable to open" not in str(error) or os.path.exists(database + "-wal"):
+            raise
+        return opened("mode=ro&immutable=1")
 
 
 def created_of(data, ids):

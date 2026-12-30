@@ -103,12 +103,15 @@ export function labelOf(agent, spaces) {
   return { space: agent.space_name || program, detail };
 }
 
+/** Give the web address that opens threads, or null if the T3 Code app opens them. Without its app, T3 Code on this computer
+ *  has an address in its state file. That address is only good on the machine that has T3 Code. */
+export const webOf = (document, settings) => settings.url ?? (settings.machine || document.app ? null : document.origin ?? null);
+
 /** Give the address that opens a thread in T3 Code, or null when no T3 Code can open it now. */
 export function linkOf(thread, document, settings) {
   if (!settings.url && !settings.machine && !document.app && document.running === false) return null;
   const path = `${encodeURIComponent(document.environment)}/${encodeURIComponent(thread.id)}`;
-  // The address in the T3 state file is only good on the machine that has T3.
-  const web = settings.url ?? (settings.machine || document.app ? null : document.origin);
+  const web = webOf(document, settings);
   return web ? `${web.replace(/\/+$/, "")}/${path}` : `t3code://threads/${path}`;
 }
 
@@ -138,13 +141,14 @@ export function answerOf(stdout) {
 
 const lastLine = text => (text ?? "").trim().split("\n").pop().slice(0, 200);
 
-/** Turn a failed read into a problem. `error` is what Herdr said when it could not start python3. */
+/** Turn a failed read into a problem. `error` is what Herdr said when it could not start a program. */
 export function problemOf({ code, stderr, error }, machine) {
   const said = error?.replace(/^`herdr\.exec`: /, "") ?? stderr;
   const reason = lastLine(said).replace(/^(?:(?:cannot reach \S+|\S+ is unreachable): )+/, ""); // The title says it.
   const noPython = code === 127 || /no developer tools|xcode-select/i.test(stderr ?? "")
-    || (error && /python3/.test(error) && /not found|no such file|not installed/i.test(error));
-  if (noPython) return { kind: "python", title: "Python 3 not found", text: `This panel needs Python 3.9 or later on ${machine ?? "this computer"}. Install it there.`, reason: "" };
+    || (error && /\bsh\b/.test(error) && /not found|no such file|not installed/i.test(error));
+  const onMac = /^This Mac has no Python 3/m.test(stderr ?? "") ? "On a Mac, this command in a terminal installs it: xcode-select --install" : "";
+  if (noPython) return { kind: "python", title: "Python 3 not found", text: `This panel needs Python 3.9 or later on ${machine ?? "this computer"}. Install it there.`, reason: onMac };
   const old = /^Python (\d+\.\d+) is too old/m.exec(stderr ?? "");
   if (old) return { kind: "old", title: "Python is too old", text: `${machine ?? "This computer"} has Python ${old[1]}. Install Python 3.9 or later there.`, reason: "" };
   if (error && machine) return { kind: "machine", title: `Cannot reach ${machine}`, text: "Check that the machine is on and that Herdr can connect to it.", reason };

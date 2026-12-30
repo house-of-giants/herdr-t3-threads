@@ -589,7 +589,7 @@ def current(folder):
     if owner is None:
         text = f"To start it in the background: {command_of('setup')}"
         if os.path.exists(service.unit_path()):
-            text = f"It starts again in a few seconds. If not, this says why: systemctl --user status {service.NAME}"
+            text = service.manager.advice()
         now = {"state": "error", "title": "The program does not run", "text": text}
     elif re.fullmatch(r"t[0-9][0-9a-z]*", owner):  # The first version ran in a tab, and wrote the address of its terminal.
         now = dict(zip(("state", "title", "text"), earlier_version(owner)))
@@ -767,6 +767,7 @@ def run(core, sidebar, status, options, folder, lock, finder):
 
 def serve(options, folder):
     """Be the program that has the rows."""
+    service.manager.begin()
     lock = Lock(os.path.join(folder, "lock"), process_here(),
                 f"The program already runs. To see what it does: {command_of('status')}")
     for name in os.listdir(folder):
@@ -865,7 +866,7 @@ def setup(options, folder):
     given = [*(["--data", os.path.abspath(os.path.expanduser(data))] if data else []), *(["--url", options.url] if options.url else []),
              *(["--no-detect"] if options.no_detect else [])]
     begin = time.time()
-    service.setup([sys.executable, os.path.abspath(__file__), "run", *given])
+    service.setup([service.manager.python(), os.path.abspath(__file__), "run", *given])
     end = time.monotonic() + WAIT
     while time.monotonic() < end:
         now, _ = current(folder)
@@ -873,7 +874,7 @@ def setup(options, folder):
         if now["title"] not in (STARTING, "The program does not run") and now.get("since", begin) >= begin:
             break
         time.sleep(0.1)
-    print(f"The program starts now and after each login. To stop and remove it: {command_of('remove')}\n")
+    print(f"The program starts now and after {service.manager.LOGIN}. To stop and remove it: {command_of('remove')}\n")
     return print_status(folder)
 
 

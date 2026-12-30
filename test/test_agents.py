@@ -90,6 +90,7 @@ class Pi(AgentTest):
         self.resume(os.getpid(), None)  # After /new, and before the first message.
         self.assertEqual(pi.sessions([terminal(os.getpid())]), {})
 
+    @unittest.skipUnless(os.path.exists("/proc"), "macOS does not give the start of a process as herdr-core counts it")
     def test_the_command_of_an_earlier_process_with_the_same_number_gives_nothing(self):
         self.resume(os.getpid(), ["pi", "--session", ONE], start=1)
         self.assertEqual(pi.sessions([terminal(os.getpid())]), {})
@@ -106,6 +107,7 @@ class Pi(AgentTest):
             child.wait()
             print(flush=True)"""
 
+    @unittest.skipUnless(os.path.exists("/proc"), "macOS does not show the environment of a process")
     def test_with_an_older_herdr_a_command_of_pi_gives_the_session(self):
         outer = {**os.environ, "PI_SESSION_ID": "outer"}  # This Pi runs in a command of another Pi.
         process = subprocess.Popen([sys.executable, "-c", self.PI], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=outer)
@@ -241,9 +243,10 @@ class Claude(AgentTest):
         return self.row("user", second, {"type": "tool_result", "tool_use_id": name, "content": "done"}, **more)
 
     def test_the_file_of_the_process_gives_the_session(self):
-        self.register(os.getpid(), ONE)
+        # Without /proc, the start of a process is known to the second. The process of the test can be younger than that.
+        self.register(os.getpid(), ONE, updated=time.time() + 1)
         self.assertEqual(claude.sessions([terminal(os.getpid()), terminal(1, "t2")]), {"t1": [ONE]})
-        self.register(os.getpid(), TWO)  # After /clear.
+        self.register(os.getpid(), TWO, updated=time.time() + 1)  # After /clear.
         self.assertEqual(claude.sessions([terminal(os.getpid())]), {"t1": [TWO]})
 
     def test_the_file_of_an_earlier_process_with_the_same_number_gives_nothing(self):
@@ -277,27 +280,30 @@ class Codex(AgentTest):
 
     OPEN = "import sys, time; files = [open(path, mode) for mode, path in zip(sys.argv[1::2], sys.argv[2::2])]; print(flush=True); time.sleep(60)"
 
+    def with_and_without_proc(self):
+        """macOS has no /proc. Then `lsof`, `pgrep` and `ps` give the answers."""
+        for proc in ([codex.reader.PROC] if os.path.exists(codex.reader.PROC) else []) + ["/no-proc"]:
+            with self.subTest(proc), unittest.mock.patch.object(codex.reader, "PROC", proc):
+                yield
+
     def test_the_log_that_codex_writes_gives_the_session(self):
         one, two, other = self.log(ONE), self.log(TWO), self.write("rollout-notes.jsonl")
         pid = self.process(self.OPEN, "a", one, "r", two, "a", other)
-        self.assertEqual(codex.sessions([terminal(pid), terminal(os.getpid(), "t2")]), {"t1": [ONE], "t2": [ONE]})
+        for _ in self.with_and_without_proc():
+            self.assertEqual(codex.sessions([terminal(pid), terminal(os.getpid(), "t2")]), {"t1": [ONE], "t2": [ONE]})
         # t2 is the parent of that process, as the program of an npm package is.
 
     def test_a_codex_that_uses_the_shared_server_has_no_session(self):
         server = self.process(self.OPEN, "a", self.log(ONE), "a", self.log(TWO))
         tab = self.process("print(flush=True); input()")
-        self.assertEqual(codex.sessions([terminal(tab)]), {})
-        self.assertEqual(codex.sessions([terminal(server)]), {"t1": [ONE, TWO]})
+        for _ in self.with_and_without_proc():
+            self.assertEqual(codex.sessions([terminal(tab)]), {})
+            self.assertEqual(codex.sessions([terminal(server)]), {"t1": [ONE, TWO]})
 
     def test_the_shared_server_that_a_tab_started_is_not_the_session_of_that_tab(self):
-        server = self.process(self.OPEN, "a", self.log(ONE), "a", self.log(TWO), "app-server")
-        with unittest.mock.patch.object(codex.logs, "children_of", return_value=[server]):
+        self.process(self.OPEN, "a", self.log(ONE), "a", self.log(TWO), "app-server")
+        for _ in self.with_and_without_proc():
             self.assertEqual(codex.sessions([terminal(os.getpid())]), {})
-
-    def test_without_proc_lsof_gives_the_session(self):
-        pid = self.process(self.OPEN, "a", self.log(ONE), "r", self.log(TWO))
-        with unittest.mock.patch.object(codex.reader, "PROC", "/no-proc"):
-            self.assertEqual(codex.sessions([terminal(pid)]), {"t1": [ONE]})
 
     def test_a_command_comes_from_its_line_in_the_log(self):
         codex.paths[ONE] = self.log(ONE, {"type": "response_item", "payload": {"type": "function_call", "arguments": START}}, self.command(5, 30))

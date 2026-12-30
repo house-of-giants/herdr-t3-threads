@@ -214,8 +214,8 @@ class Core:
         try:
             if terminal:
                 os.killpg(terminal.program.pid, number)
-        except ProcessLookupError:
-            pass  # It ended a moment ago.
+        except (ProcessLookupError, PermissionError):
+            pass  # It ended a moment ago. macOS gives the second error until its parent collects it.
 
     @staticmethod
     def agent_argv(app):
