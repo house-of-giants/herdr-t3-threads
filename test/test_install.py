@@ -935,7 +935,8 @@ class UpdateRules(InstallTest):
             # The program reads every 5 seconds.
             self.until("T3 Code version not supported", lambda: self.do("look")["service"]["now"]["title"], seconds=10)
         self.restart_by_hand()  # Also a new process of that program does not forget it.
-        self.until("T3 Code version not supported", lambda: self.do("look")["service"]["now"]["title"])
+        # It has no status before it has its lock.
+        self.until("T3 Code version not supported", lambda: (self.do("look")["service"]["now"] or {}).get("title"))
         self.assertEqual(self.do("update", CRASHING)["state"], "failed")
         self.assertEqual((self.do("look")["service"]["version"], len(self.programs()), len(os.listdir(self.root))), ("1.9.0", 1, 2))
         os.unlink(os.path.join(self.home, "bad"))
@@ -1155,6 +1156,7 @@ class OnMac(Launchd, InstallTest):
         self.tool("reboot")
         self.until(False, lambda: self.do("look")["service"]["runs"])
         launchctl = text_of(self.bin, self.TOOL).split("\n", 1)[1]
+        self.addCleanup(self.put_tool, launchctl)  # The clean-up of the service needs it.
         # The third one never ends, and a look waits 1 second for it here.
         for script, trouble in ((launchctl, "no check today"), (None, ""), ("exec sleep 60", "gave no answer")):
             with self.subTest(trouble):
@@ -1169,7 +1171,6 @@ class OnMac(Launchd, InstallTest):
                 self.assertIn(trouble, answer["trouble"])
                 self.assertIn("The program does not run", self.command("status"))
                 self.env = env
-        self.put_tool(launchctl)
 
     def test_a_job_whose_file_somebody_deleted_must_go_away_before_an_install(self):
         """The running program can be newer, and without its file nothing can go back to it. Thus the panel first asks to delete it."""
