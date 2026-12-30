@@ -115,7 +115,7 @@ def commands_in(text):
             if sign == "\n" and ends:
                 at = after_documents(text, at, ends)
                 ends = []
-        elif sign == ">" and word not in (["2"], ["2", ">"]) and not re.match(r"&[\d-]", text[at:at + 2]):
+        elif sign == ">" and word not in (["2"], ["2", ">"]) and not re.match(r"&([12](?!\d)|-)", text[at:at + 3]):
             if word is not None:
                 words.append("".join(word))
             words.append(TO_FILE)
