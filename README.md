@@ -2,7 +2,7 @@
 
 Your active [T3 Code](https://github.com/pingdotgg/t3code) threads show in the list of agents of the [Herdr](https://herdr.dev) desktop app. Each thread is a row below the agent that started it, so you see which thread needs you without a look at T3 Code. A panel lists all threads with their full titles, and a click opens one in T3 Code.
 
-![Herdr's own sidebar, with T3 Code threads below two agents](preview.png)
+![Herdr's own sidebar, with three T3 Code threads below the agent that started them](preview.png)
 
 ## Install
 

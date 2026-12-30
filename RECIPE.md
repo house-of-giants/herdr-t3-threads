@@ -1,6 +1,6 @@
 # T3 threads
 
-The active threads of T3 Code show in Herdr's own list of agents, in the layout that Herdr ships. Each thread is a row below the agent that started it. A row has the state of its thread, so the person sees which thread needs them without a look at T3 Code. A panel shows all threads with their full titles and exact statuses. It also turns the rows on: one click installs the program in the background that makes them, so no tab and no command is necessary.
+T3 threads shows your T3 Code threads in Herdr's sidebar, each one below the agent that started it. A mark on each row tells you which thread is working and which one needs you, so you do not have to open T3 Code to check.
 
 ![T3 threads](preview.png)
 
