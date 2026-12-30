@@ -235,7 +235,7 @@ def clear_old():
     """Remove what the service does not use: earlier versions, and all files of an install that failed or did not end."""
     command = service.command_in(service.unit_text() or "")
     # The path in the service can also be the real folder, or go through a link of the person. Thus compare where the paths end.
-    used = os.path.realpath(os.path.dirname(command[1])) if command else None
+    used = os.path.dirname(os.path.realpath(command[1])) if command else None
     for path in service.installed():
         if os.path.realpath(path) != used or os.path.basename(path) in service.LINKS[1:]:
             service.tried(service.delete, [path])  # What stays goes away the next time.

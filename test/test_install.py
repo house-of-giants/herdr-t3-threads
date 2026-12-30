@@ -608,6 +608,20 @@ class Moves(InstallTest):
         self.assertEqual(self.do("install", version("1.9.0"))["state"], "failed")
         self.assertEqual((self.programs(), os.path.exists(os.path.join(mine, "sidebar.py"))), ([mine], True))
 
+    def test_a_take_over_that_fails_keeps_the_program_that_a_link_to_its_file_names(self):
+        for folder in ("the version", "current"):
+            with self.subTest(folder):
+                self.install()
+                path, mine = os.path.join(self.root, "current"), os.path.join(self.home, "sidebar.py")
+                os.symlink(os.path.join(path if folder == "current" else os.path.realpath(path), "sidebar.py"), mine)
+                subprocess.run([sys.executable, mine, "setup"], env=self.env, capture_output=True, check=True)
+                self.fail_at("restart", "once")
+                self.assertEqual(self.do("install", version("1.9.0"))["state"], "failed")
+                self.assertTrue(os.path.exists(mine), "the link of the person still leads to a program")
+                self.assertRows("a")
+                self.do("remove")
+                os.unlink(mine)
+
     def test_remove_works_if_the_folder_of_the_program_is_a_link(self):
         os.makedirs(os.path.join(self.home, "big-disk"))
         os.makedirs(os.path.dirname(self.root), exist_ok=True)
