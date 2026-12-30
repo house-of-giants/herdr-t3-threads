@@ -51,7 +51,7 @@ The line at the bottom says if the sidebar rows are on. Click it to see what the
 
 To update, give your agent the install line again, or copy the folder again. The next time the panel opens, it updates the background program too. Your options stay. If the new program does not start, the earlier one runs again, and the panel says why. An older mod never replaces a newer program.
 
-An update waits up to 20 seconds for the first read of the new program, and the rows are away during that time. A change of your options does the same. If Herdr is too slow for that, the earlier program and options come back, and you can try again.
+An update waits up to 20 seconds for the first read of the new program, and the rows are away during that time. A change of your options does the same. If there is no complete read by then, for example because Herdr or T3 Code gives no answer, the earlier program and options come back. The panel says why, and you can try again.
 
 If you ran the program from a clone before, open the panel, click the line at the bottom, and click **Use the copy of this mod**. It keeps your options and does not change the clone. You can delete the clone after that, if no other command uses it.
 
