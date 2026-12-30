@@ -180,3 +180,21 @@ test("only a change draws the window again", async () => {
   await tick();
   assert.equal(herdr.draws, 2);
 });
+
+test("a row of an old draw opens only in the T3 Code that it is from", async () => {
+  const panel = await start(answer());
+  const old = panel.render();
+  herdr.answer = answer({ threads: [thread("d"), thread("a")] }); // A new read of the same T3 Code.
+  await tick();
+  find(old, "thread-a").click({}, cx);
+  assert.deepEqual(herdr.opened, ["http://127.0.0.1:3773/env-1/a"]);
+  Object.assign(herdr, { opened: [], answer: answer({ environment: "env-2", threads: [thread("a")] }) });
+  for (const change of [() => {}, () => { herdr.settings = '{"data": "/srv/two"}'; }]) {
+    change();
+    await tick();
+    find(old, "thread-a").click({}, cx); // Herdr did not draw yet.
+    assert.deepEqual([herdr.opened, herdr.notices], [[], []]);
+  }
+  click(panel, "thread-a");
+  assert.deepEqual(herdr.opened, ["http://127.0.0.1:3773/env-2/a"]);
+});

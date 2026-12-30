@@ -123,8 +123,9 @@ export default class T3Threads extends View {
     cx.notify();
   }
 
-  open(thread, cx) {
-    if (this.document?.state !== "ok" || !this.isCurrent()) return; // The list of this thread is gone, but Herdr did not draw yet.
+  /** Open a thread. `environment` is the T3 Code of its row. */
+  open(thread, environment, cx) {
+    if (this.document?.state !== "ok" || !this.isCurrent() || environment !== this.document.environment) return; // The list of this thread is gone, but Herdr did not draw yet.
     const link = linkOf(thread, this.document, this.settings);
     if (!link) {
       notify({ title: "T3 Code is not running", body: "Start T3 Code, then click the thread again.", level: "error" });
@@ -163,10 +164,11 @@ export default class T3Threads extends View {
     const isUrgent = needsYou(thread);
     const label = STATUS[thread.status];
     const about = [thread.title, thread.project, label].filter(Boolean).join(" · ");
+    const { environment } = this.document;
     return h_flex().id(`thread-${thread.id}`).h(26).pl(27).pr(8).gap(6).rounded(7).flex_none().items_center()
       .role("button").accessibility_label(`${about}. Open in T3 Code`)
       .hover(s => s.bg(t.hover)).cursor_pointer().tooltip(about)
-      .on_click((_event, cx) => this.open(thread, cx))
+      .on_click((_event, cx) => this.open(thread, environment, cx))
       .child(this.mark(t, thread.status))
       .child(div().flex_1().min_w(0).truncate().text_color(isUrgent ? t.foreground : t.muted)
         .when(isUrgent, el => el.font_medium()).child(thread.title))
