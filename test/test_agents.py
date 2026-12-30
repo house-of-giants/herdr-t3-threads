@@ -305,6 +305,45 @@ class Codex(AgentTest):
         for _ in self.with_and_without_proc():
             self.assertEqual(codex.sessions([terminal(os.getpid())]), {})
 
+    def codex(self, *arguments):
+        """Start a program with the name of Codex through another program, as an npm package does. It writes two logs."""
+        code = "import os, time; files = [open(path, 'a') for path in os.environ['LOGS'].split(':')]; print(flush=True); time.sleep(60)"
+        path = os.path.join(self.home, "bin", "codex")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as file:
+            file.write(code)
+        process = subprocess.Popen([sys.executable, path, *arguments], stdout=subprocess.PIPE, env={**os.environ, "LOGS": f"{self.log(ONE)}:{self.log(TWO)}"})
+        for each in (process.wait, process.kill, process.stdout.close):
+            self.addCleanup(each)
+        process.stdout.readline()
+        return process.pid
+
+    def test_a_prompt_about_the_server_does_not_make_a_tab_the_server(self):
+        tab = self.codex("Fix app-server startup")
+        for _ in self.with_and_without_proc():
+            self.assertEqual(codex.sessions([terminal(tab)]), {"t1": [ONE, TWO]})
+
+    def test_options_before_the_command_do_not_hide_the_server(self):
+        server = self.codex("-c", "model=x y", "app-server", "--listen", "unix://")
+        for _ in self.with_and_without_proc():
+            self.assertEqual(codex.sessions([terminal(server)]), {})
+
+    def test_without_proc_only_the_place_of_the_command_tells_the_server(self):
+        """`ps` does not show where an argument ends. If the line can be the one of the server, the tab gets no session."""
+        lines = {
+            False: ["codex", "codex Fix app-server startup", "codex Fix codex app-server startup", "/a/bin/codex --no-daemon Fix app-server startup",
+                    "node /a/bin/codex Fix app-server startup", "node /a/codex.js exec Fix app-server startup", "codex -m gpt --search Fix app-server startup",
+                    "codex resume app-server", "codex -c key=value Fix the-app-server"],
+            True: ["codex app-server", "/a/bin/codex app-server --listen unix://", "node /a/bin/codex app-server", "node --no-warnings /a/codex.js app-server",
+                   "/a/codex-aarch64-apple-darwin app-server", "/a/My Apps/codex app-server", "/a/codex files/bin/codex app-server",
+                   "codex -c key=value app-server", "codex -c key=a b app-server", "codex --config=key=a b app-server", "codex -m gpt --search app-server",
+                   "codex --new-option a app-server",
+                   # Nobody can tell these from a server.
+                   "codex -c key=value Fix app-server startup", "codex app-server is slow", "/a/other-name Fix app-server startup"]}
+        for expected, each in ((expected, each) for expected in lines for each in lines[expected]):
+            with self.subTest(each), unittest.mock.patch.object(codex.reader, "PROC", "/no-proc"), unittest.mock.patch.object(codex.reader, "ask", lambda *_: each + "\n"):
+                self.assertEqual(codex.is_server(1), expected)
+
     def test_a_command_comes_from_its_line_in_the_log(self):
         codex.paths[ONE] = self.log(ONE, {"type": "response_item", "payload": {"type": "function_call", "arguments": START}}, self.command(5, 30))
         self.assertEqual(self.calls(codex, ONE), [(ONE, 1, 5, 30, "done")])

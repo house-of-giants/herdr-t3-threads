@@ -11,6 +11,11 @@ import logs
 import reader
 
 LOG = re.compile(r"rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl")
+NAME = re.compile(r"(?:.*/)?codex(?:\.js|-[\w-]+)?")  # The program in a command line. A download can have the name of the system in it.
+# Options of Codex without a value, and options whose value never has a space.
+ALONE = {"--no-daemon", "--search", "--no-alt-screen", "--oss", "--cloud", "--worktree", "--strict-config", "--approve-for-me",
+         "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust"}
+WITH_WORD = {"-m", "--model", "-s", "--sandbox", "-a", "--ask-for-approval", "--enable", "--disable"}
 paths = {}  # The log of each session.
 
 
@@ -41,10 +46,36 @@ def written_by(pid):
     return found
 
 
+def starts_server(words):
+    """Tell if the words after the program can start the shared server. The first word that is not an option is the command, or the prompt."""
+    words = iter(words)
+    for word in words:
+        if word in WITH_WORD:
+            next(words, None)
+        elif word not in ALONE:
+            # The value of another option can have spaces. Then nobody knows where the command is.
+            return word == "app-server" or word.startswith("-") and "app-server" in words
+    return False
+
+
+def can_be_server(line):
+    """Tell if a command line from `ps` can be the one of the shared server.
+
+    `ps` does not show where an argument ends. If it is not certain, the answer is yes: a tab without a session is
+    better than a tab that gets the sessions of all tabs.
+    """
+    words = line.split()
+    if "app-server" not in words:
+        return False
+    # An npm package starts Codex as `node PATH`. A path can have a space, and then a later word can be its end.
+    after = [words[at + 1:] for at, word in enumerate(words) if NAME.fullmatch(word) and (at == 0 or "/" in word)]
+    return not after or any(map(starts_server, after))
+
+
 def is_server(pid):
     """Tell if a process is the shared server. The first tab starts it, and it has the logs of all tabs."""
     if not os.path.exists(reader.PROC):
-        return "app-server" in reader.ask("ps", "-ww", "-o", "args=", "-p", str(pid)).split()
+        return can_be_server(reader.ask("ps", "-ww", "-o", "args=", "-p", str(pid)))
     try:
         with open(f"{reader.PROC}/{pid}/cmdline", "rb") as file:
             return b"app-server" in file.read().split(b"\0")
