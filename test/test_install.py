@@ -102,6 +102,21 @@ class InstallTest(SidebarTest):
         path = os.path.join(self.systemd, "calls")
         return [line for line in text_of(path).splitlines() if line.startswith(verb)] if os.path.exists(path) else []
 
+    def killed_after(self, name):
+        """Give the program of the panel, which ends with `kill -9` after it deletes a file or a link with this name. It deletes by the alphabet."""
+        return SET_UP.replace("sys.exit(module.main", f"""import os
+names, entries, unlink = os.listdir, os.scandir, os.unlink
+class Sorted(list):
+    __enter__, __exit__ = lambda self: self, lambda *_: None
+os.listdir = lambda *given: sorted(names(*given))
+os.scandir = lambda *given: Sorted(sorted(entries(*given), key=lambda each: each.name))
+def kill_after(path, **more):
+    unlink(path, **more)
+    if os.path.basename(path) == {name!r}:
+        os.kill(os.getpid(), 9)
+os.unlink = kill_after
+sys.exit(module.main""")
+
     def files(self):
         """Give each file and link of this home that the set-up can change, with its content."""
         found = {}
@@ -497,22 +512,35 @@ class Moves(InstallTest):
         self.assertInCharge(before)
         self.assertRows("a")
 
-    def test_a_kill_during_remove_does_not_block_the_next_install(self):
-        """A folder can lose its MARK first. Then a link to it is not ours, so the link must be gone before."""
-        self.install()
-        killed = SET_UP.replace("sys.exit(module.main", """import os
-names = os.listdir
-module.service.os.listdir = lambda folder: sorted(names(folder))  # `current` is last.
-def rmtree(path):
-    os.unlink(os.path.join(path, module.service.MARK))
-    os.kill(os.getpid(), 9)
-module.service.shutil.rmtree = rmtree
-sys.exit(module.main""")
-        with self.click("remove", code=killed) as process:
-            process.communicate(timeout=20)
-        self.assertEqual(process.returncode, -9)
+    @unittest.skipIf(os.getuid() == 0, "root can read everywhere")
+    def test_a_folder_whose_mark_nobody_can_read_is_not_ours(self):
+        """An error here would stop each step, although the folder is not a part of the program."""
+        paths = [os.path.join(self.root, f"1.0.0-person{number:02}") for number in range(5)]
+        for path in paths:
+            os.makedirs(path)
+        mark = [os.path.join(path, ".installed") for path in paths]
+        with open(mark[0], "wb") as file:
+            file.write(b"\xff\xfe")
+        os.mkdir(mark[1])
+        with open(mark[2], "w", encoding="utf-8") as file:
+            file.write("1.0.0-person02")
+        for path, mode in ((mark[2], 0), (paths[3], 0), (paths[4], 0o300)):
+            os.chmod(path, mode)
+            self.addCleanup(os.chmod, path, 0o700)
         self.install()
         self.assertRows("a")
+        for step, options in (("change", {"detect": False}), ("remove", {})):
+            self.assertEqual(self.do(step, **options)["state"], "ok", step)
+        self.assertEqual(sorted(os.listdir(self.root)), sorted(map(os.path.basename, paths)))
+
+    def test_remove_ends_the_work_of_a_remove_that_was_killed(self):
+        for name in ("current", "claude.py", "threads.py", ".installed"):
+            with self.subTest(name):
+                self.install()
+                with self.click("remove", code=self.killed_after(name)) as process:
+                    process.communicate(timeout=20)
+                self.assertEqual((process.returncode, os.path.exists(self.root)), (-9, True))
+                self.assertEqual((self.do("look")["is_left"], self.do("clear")["state"], os.path.exists(self.root)), (True, "ok", False))
 
     def test_a_file_of_the_person_in_the_place_of_a_link_stops_the_install(self):
         os.makedirs(self.root)
@@ -671,6 +699,28 @@ class Update(InstallTest):
         with self.click("update", CRASHING, code=killed) as process:
             process.communicate(timeout=20)
         self.assertEqual((self.do("update", version("9.3.0"))["service"]["version"], len(os.listdir(self.root))), ("9.3.0", 2))
+
+    def test_after_a_good_update_that_was_killed_the_way_back_is_to_the_new_program(self):
+        """The link to the version before it is still there."""
+        killed = SET_UP.replace("sys.exit(module.main", "import os\nmodule.clear_old = lambda: os.kill(os.getpid(), 9)\nsys.exit(module.main")
+        for step, mod, options in (("update", CRASHING, {}), ("change", (PROGRAM, SOURCES), {"detect": False})):
+            with self.subTest(step):
+                self.install()
+                with self.click("update", version("1.9.0"), code=killed) as process:
+                    process.communicate(timeout=20)
+                self.assertEqual((process.returncode, os.path.lexists(os.path.join(self.root, "current.old"))), (-9, True))
+                self.fail_at(*["restart", "once"] if step == "change" else [])
+                self.assertEqual(self.do(step, mod, **options)["state"], "failed")
+                self.assertEqual((self.do("look")["service"]["version"], len(self.programs()), len(os.listdir(self.root))), ("1.9.0", 1, 2))
+                self.assertRows("a")
+                self.do("remove")
+
+    def test_the_clean_up_deletes_the_link_to_the_earlier_version_before_its_folder(self):
+        """If not, a kill between the two leaves a link to nothing, and a later way back can use it."""
+        self.install()
+        with self.click("update", version("1.9.0"), code=self.killed_after("claude.py")) as process:
+            process.communicate(timeout=20)
+        self.assertEqual((process.returncode, os.path.lexists(os.path.join(self.root, "current.old"))), (-9, False))
 
     def test_a_program_that_ends_without_a_status_is_not_the_earlier_one(self):
         self.install()

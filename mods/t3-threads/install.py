@@ -193,7 +193,7 @@ def is_there(program, files):
 def point_to(folder):
     """Let `current` name a folder, in one step. `current.old` keeps the earlier name, because the way back must not need space on the disk.
 
-    If `current.old` is there, something killed an earlier step. Then it names the last program that worked, so it stays.
+    If `current.old` is there, something killed an earlier step, and `change` found no complete read of the program after it. Thus it stays.
     """
     if os.path.lexists(current()) and not os.path.lexists(current() + ".old"):
         os.symlink(os.readlink(current()), current() + ".old")
@@ -201,6 +201,13 @@ def point_to(folder):
         os.unlink(current() + ".new")
     os.symlink(folder, current() + ".new")
     os.replace(current() + ".new", current())
+
+
+def has_worked():
+    """Tell if the program in `current` had a complete read, as its last status says. The status stays after the end of the program."""
+    saved = sidebar.saved_status(sidebar.folder_here())
+    title = (saved.get("now") or {}).get("title", "Starting")
+    return saved.get("program") == os.path.realpath(current()) and title not in ("Starting", sidebar.CRASHED, *sidebar.HELD)
 
 
 def point_back():
@@ -220,7 +227,7 @@ def put(program, files):
                 file.flush()
                 os.fsync(file.fileno())
     except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)
+        service.tried(service.delete_folder, folder)
         raise
     return os.path.basename(folder)
 
@@ -287,6 +294,8 @@ def change(given, files):
     for path in (os.path.join(os.path.dirname(current()), name) for name in service.LINKS):
         if os.path.lexists(path) and not service.is_ours(path):
             raise Failed("Another file has this name", "This panel did not make it, so it does not change it. Rename or remove the file first.", short(path))
+    if has_worked() and os.path.lexists(current() + ".old"):
+        service.tried(os.unlink, current() + ".old")  # Something killed an earlier step after its new program worked.
     begin = time.time()
     try:
         if not has_files:

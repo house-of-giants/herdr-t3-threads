@@ -200,14 +200,15 @@ def setup(command):
 def installed():
     """Give the paths in PROGRAM that install.py made. The folder can also have files of the person, for example a clone.
 
-    A name is not enough. A folder of ours has its name in MARK, so a copy of it is not ours. Before MARK is there, the folder is empty.
+    A name is not enough. A folder of ours has its name in MARK, so a copy of it is not ours.
+    MARK is the first file that comes and the last one that goes. Thus a folder of ours without MARK is empty.
     """
     folder = os.path.expanduser(PROGRAM)
     try:
         paths = [os.path.join(folder, name) for name in os.listdir(folder)]
     except (FileNotFoundError, NotADirectoryError):
         return []
-    # The links are first, because a link without a folder is ours, but a link to a folder without MARK is not.
+    # The links are first. If something kills the clean-up, no link to a deleted folder stays, because the way back could use it.
     return sorted(filter(is_ours, paths), key=os.path.islink, reverse=True)
 
 
@@ -219,10 +220,12 @@ def is_ours(path):
     if not os.path.isdir(path) or not re.fullmatch(form, name):
         return False
     try:
+        if not os.listdir(path):
+            return True
         with open(os.path.join(path, MARK), encoding="utf-8") as file:
             return file.read() == name
-    except FileNotFoundError:
-        return not os.listdir(path)
+    except (OSError, ValueError):
+        return False  # There is no MARK, or it is not a file that install.py wrote.
 
 
 def parts(path):
@@ -230,11 +233,24 @@ def parts(path):
     return [each for each in (path + NEW, path + SAVED, path + SAVED + NEW) if os.path.lexists(each)]
 
 
+def delete_folder(path):
+    """Delete a folder of ours. MARK goes last, so that the rest is still known as ours if something kills this."""
+    mark = os.path.join(path, MARK)
+    for each in os.scandir(path):
+        if each.is_dir(follow_symlinks=False):
+            shutil.rmtree(each.path)
+        elif each.path != mark:
+            os.unlink(each.path)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(mark)
+    os.rmdir(path)
+
+
 def delete(paths):
     """Delete files, links and folders of the set-up. If PROGRAM is empty then, delete it too."""
     for path in paths:
         if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path)
+            delete_folder(path)
         else:
             os.unlink(path)
     tried(os.rmdir, os.path.expanduser(PROGRAM))
