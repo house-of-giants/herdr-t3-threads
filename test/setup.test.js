@@ -286,9 +286,11 @@ test("the panel says that a click opens the browser when T3 Code runs here witho
     ["this computer without the app", null, {}, /Threads open in\nYour browser/, /Leave it empty to use its address on this computer\./],
     ["this computer with the app", null, { app: true }, /Threads open in\nThe T3 Code app/, /Leave it empty to use the app\./],
     ["another machine", "box", {}, /Threads open in\nThe T3 Code app/, /Leave it empty to use the app\./],
+    ["an address, and no app for an empty one", null, { url: "https://t3.example.com" }, /Threads open in\nhttps:\/\/t3\.example\.com/, /Leave it empty to use its address on this computer\./],
+    ["an address, and the app for an empty one", null, { url: "https://t3.example.com", app: true }, /Threads open in\nhttps:\/\/t3\.example\.com/, /Leave it empty to use the app\./],
   ];
-  for (const [name, on, document, text, label] of cases) {
-    answers({ local: machine({ service: service() }), box: machine({ service: service() }) });
+  for (const [name, on, { url = null, ...document }, text, label] of cases) {
+    answers({ local: machine({ service: service({ url }) }), box: machine({ service: service() }) });
     herdr.shared["t3-threads"] = { machine: on };
     Object.assign(herdr, { opened: [], execs: [] });
     const panel = await open();
@@ -296,7 +298,7 @@ test("the panel says that a click opens the browser when T3 Code runs here witho
     await tick();
     find(panel.render(), "thread-a").click({}, cx);
     await settled();
-    assert.equal(herdr.opened.length === 1, on === null && !document.app, `${name}: the text must fit the click`);
+    assert.equal(herdr.opened.length === 1, Boolean(url) || on === null && !document.app, `${name}: the text must fit the click`);
     await click(panel, "sidebar-rows");
     assert.match(said(panel), text, name);
     await click(panel, "change-url");

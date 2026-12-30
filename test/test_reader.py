@@ -2,6 +2,7 @@ import contextlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,26 @@ class Status(ReaderTest):
         self.t3.thread("a", "completed", "never started")
         self.t3.thread("b", "never started")
         self.assertEqual(self.statuses(), {"a": "done", "b": "stopped"})
+
+    def test_a_database_that_only_macos_cannot_open_is_read_as_a_file_that_does_not_change(self):
+        """With a -wal file, a program can still write, so the error stays."""
+        self.t3.con.close()
+        for path in (self.t3.database + "-wal", self.t3.database + "-shm"):  # The SQLite of macOS leaves them there. The one of T3 Code does not.
+            if os.path.exists(path):
+                os.unlink(path)
+        connect = sqlite3.connect
+
+        def as_on_macos(database, **more):
+            if "immutable" not in database:
+                raise sqlite3.OperationalError("unable to open database file")
+            return connect(database, **more)
+
+        with mock.patch.object(sqlite3, "connect", as_on_macos):
+            con = reader.connect(self.t3.database)
+            self.addCleanup(con.close)
+            self.assertGreater(con.execute("select count(*) from sqlite_master").fetchone()[0], 0)
+            with open(self.t3.database + "-wal", "w", encoding="utf-8"):
+                self.assertRaises(sqlite3.OperationalError, reader.connect, self.t3.database)
 
     def test_each_open_request_needs_you_before_each_run_status(self):
         for kind in ("user_input_request", "approval_request", "secret_request"):

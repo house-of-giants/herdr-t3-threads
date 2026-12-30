@@ -63,7 +63,7 @@ macOS can tell you that a new item runs in the background. If you switch that it
 
 **What was tested:** one Mac with an Intel processor and macOS 15.7, over SSH and with nobody at its screen. Herdr ran on a Linux computer that was connected to it. It had herdr-core 0.1.23, the Python 3.9 of Apple, and test data in the form of T3 Code. The server of T3 Code 0.1.18 also ran there for a short time, and the program found its data.
 
-**What was not tested:** a Mac with Apple silicon, the Herdr app on a Mac, a login at the screen and what macOS shows there, a Python of Homebrew, and real sessions of the four agents.
+**What was not tested:** a Mac with Apple silicon, the Herdr app on a Mac, a restart of the Mac, a login at the screen and what macOS shows there, a Python of Homebrew, and real sessions of the four agents.
 
 ## Update and remove
 
@@ -210,7 +210,7 @@ This project does not ship the T3 logo, because it belongs to T3 Tools, Inc., an
 
 In that folder, each version has a folder of its own with a file `.installed`, and the link `current` names the version in use. The panel deletes only folders that have this file with the name of their folder in it, and empty folders with a name such as `1.2.0-k3x9w2ab`. If a file of yours has the name `current`, `current.new` or `current.old` there, the panel installs nothing and gives you the path. During a step, two files can be beside the file of the service, with `.saved-by-t3-threads` or `.new-by-t3-threads` at the end. Do not use these names for a copy of your own. On a Mac, the errors of the program go to `~/.local/state/herdr-t3-threads/service.log`, and **Remove** deletes that file.
 
-If the file of the service is there already and somebody else made it, the panel does not change it. The same is true on a Mac if another file has a job with the name `herdr-t3-threads`.
+If the file of the service is there already and somebody else made it, the panel does not change it. On a Mac, [the commands](#the-command-line) do not change it either, and nothing here stops a job with the name `herdr-t3-threads` that comes from another file.
 
 `sidebar.py` is that program. It reads T3 Code every 5 seconds. It has no tab and no window. Each row is a small terminal of Herdr with two `cat` programs that wait for text and do nothing else. The program lists terminals and starts its own rows. It has no function that ends, renames, labels or types into a terminal. When it ends in any way, also by `kill -9`, its rows end too. An agent gets no notes about the rows below it.
 

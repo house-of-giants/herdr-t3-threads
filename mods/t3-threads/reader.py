@@ -279,8 +279,9 @@ def start_in_ps(stamp):
 
 def ask(*command):
     """Run a program of the system, and give its output."""
-    env = {**os.environ, "LC_ALL": "C", "PATH": os.environ.get("PATH", "") + ":/usr/bin:/bin:/usr/sbin"}
-    return subprocess.run(command, capture_output=True, text=True, timeout=5, env=env).stdout
+    # With `C`, lsof changes each letter that is not ASCII in a path.
+    env = {**os.environ, "LC_ALL": "C.UTF-8", "PATH": os.environ.get("PATH", "") + ":/usr/bin:/bin:/usr/sbin"}
+    return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=5, env=env).stdout
 
 
 def process_of(pid):

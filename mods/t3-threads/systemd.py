@@ -123,6 +123,16 @@ def begin():
     """Do what the program needs from this system at its start. systemd needs nothing."""
 
 
+def is_foreign(_):
+    """Tell if the commands must not change a unit file. On Linux, `setup` and `remove` always replace or remove the file with this name."""
+    return False
+
+
+def is_loaded():
+    """Tell if the service is there without its file. Only launchd needs this."""
+    return False
+
+
 def is_waiting():
     """Tell if the service is there, but only a login or a person starts it now. The panel says so on a Mac."""
     return False

@@ -110,9 +110,9 @@ export default class T3Threads extends View {
     return place?.machine === this.settings.machine && place.data === this.settings.data;
   }
 
-  /** Tell if a click opens a thread in the browser, although nobody gave a web address. */
+  /** Tell if a click opens a thread in the browser when there is no web address of the person. */
   usesBrowser() {
-    return this.document?.state === "ok" && this.isCurrent() && !this.settings.url && Boolean(webOf(this.document, this.settings));
+    return this.document?.state === "ok" && this.isCurrent() && Boolean(webOf(this.document, { ...this.settings, url: null }));
   }
 
   warning() {

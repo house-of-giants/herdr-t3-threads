@@ -1,20 +1,20 @@
 {
   "version": "1.2.0",
   "files": {
-    "reader.py": "5288c72ce56002d6bdc1d71eab0e0501c56e9ac2ccaf329901e826927c23bfdc",
+    "reader.py": "a108936e73dd3c93553c83e0ed829c329e1cef6843588d230a258b9a6a2606ad",
     "shell.py": "f09f0b2777e79e4bb85a6b9a7336f023c89732a78dc841971cab0af98eab76af",
     "logs.py": "95441282f1b706a0a18cb9bc4ece57c832350b7a2f4c3bb7c3024216d5a30ec1",
     "claude.py": "204cd831274f6866c85dc17990f76fd4058617c97528c69ae8cf54bd92fda180",
-    "codex.py": "b4de2a465b13cee46f5e3bdc2159f641a294a9d3c2831af42640cefca434c6b0",
+    "codex.py": "f272e3238b2e57540ea19736724c61513106247b13f4bd09851339b71daf3035",
     "hermes.py": "de60681b458d0bd38fc0b3556e0794b354142e5c9a74da306fb77c485c4c9c1e",
     "pi.py": "d13f827fa8e3e6d5b1245a356cc8b46248af1fa63e65a9f4027fec0b04449534",
     "record.py": "7350d8c01cae14f59775abe0f970c2ffd8dc1b80792bdd0b9dd5cb5edfeff7c6",
     "finder.py": "74a9af4f11601ea1f4b279271aafd5e9025e05f7bcd7ff445c6e703aee25bf5f",
     "threads.py": "8cd9ca74f4d98542878a458dfe6d50ab36c7c93f3d85c6effb00d30c6cf8e61c",
-    "systemd.py": "32bee08b32eb953d6ee82e937f36406a0bc6a8d46d6279f57eb2ccfd71682d65",
-    "launchd.py": "fda986191b87c518d8dc51ed67fc9dae91e4407b15d351ba76cb658b1455bca0",
-    "service.py": "d076da029a25012a2967205bed53f817a0ca7e54b8923421fe720b7967f847fc",
+    "systemd.py": "758291205c7ac8261bff3321c312e145abec367d7352db226f18bf7059bcad53",
+    "launchd.py": "20d2d6f11ed2ce1103dc5c0e87fe6ada5dae3aa4fbdf0b1b2a83e0e80dc8988f",
+    "service.py": "cd50bb0d4fe7d6bba6caf452db2774883f1f7d2664f05ee666d6eb75909784a7",
     "sidebar.py": "40b06d08acb9be0f8d2a42ba399bda9bd7f70f27e13df27e815ffcff333276a4",
-    "install.py": "0ee760d5b4c1785e01f781bf7c4703870089846f9088b71c2ed5760a7e690b97"
+    "install.py": "d97bed466de5bd0de77c58f8eee056d3739898cf5ecc7448cf9ba5da20fe5316"
   }
 }

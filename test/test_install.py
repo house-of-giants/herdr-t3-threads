@@ -1090,9 +1090,9 @@ class OnMac(Launchd, InstallTest):
         result = subprocess.run([os.path.join(self.bin, self.TOOL), "print", f"{domain}/{self.LABEL}"], env=self.env, capture_output=True, text=True)
         return result.stdout if result.returncode == 0 else None
 
-    def command(self, word):
-        """Run a command of the installed program."""
-        result = subprocess.run([sys.executable, os.path.join(self.root, "current/sidebar.py"), word], env=self.env, capture_output=True, text=True)
+    def command(self, word, folder=None):
+        """Run a command of the installed program, or of the one in another folder."""
+        result = subprocess.run([sys.executable, os.path.join(folder or os.path.join(self.root, "current"), "sidebar.py"), word], env=self.env, capture_output=True, text=True)
         return result.stdout + result.stderr
 
     def test_the_property_list_starts_the_program_after_each_login_and_each_end(self):
@@ -1147,6 +1147,70 @@ class OnMac(Launchd, InstallTest):
         self.assertEqual(self.do("look")["service"]["waits"], False)
         self.assertIn("It starts again in a few seconds", self.command("status"))
 
+    def test_a_look_and_the_status_work_if_launchd_gives_no_answer(self):
+        """The program does not run, because the Mac restarted."""
+        self.install()
+        self.tool("reboot")
+        self.until(False, lambda: self.do("look")["service"]["runs"])
+        launchctl = text_of(self.bin, self.TOOL).split("\n", 1)[1]
+        # The third one never ends, and a look waits 1 second for it here.
+        for script, trouble in ((launchctl, "no check today"), (None, ""), ("exec sleep 60", "gave no answer")):
+            with self.subTest(trouble):
+                self.fail_at("check")
+                self.put_tool(script or "")
+                env = self.env
+                if script is None:
+                    os.unlink(os.path.join(self.bin, self.TOOL))
+                    self.env = {**env, "PATH": self.bin}
+                answer = self.do("look", code=SET_UP.replace("sys.exit(module.main", "module.LOOK = 1; sys.exit(module.main"))
+                self.assertEqual((answer["state"], answer["service"]["kind"], answer["service"]["waits"]), ("ok", "own", False), answer)
+                self.assertIn(trouble, answer["trouble"])
+                self.assertIn("The program does not run", self.command("status"))
+                self.env = env
+        self.put_tool(launchctl)
+
+    def test_a_job_whose_file_somebody_deleted_can_start_again_and_goes_away_with_remove(self):
+        self.install()
+        os.unlink(self.unit)
+        self.assertEqual(self.do("install", data="~/.t3")["service"]["runs"], True)
+        self.assertRows("a")
+        self.assertEqual(len(self.programs()), 1)
+        os.unlink(self.unit)
+        self.assertIn("The program stopped", self.command("remove"))
+        self.assertEqual((self.job(self.USER), self.programs(), self.files()), (None, [], {}))
+
+    def test_delete_them_also_ends_a_job_whose_file_somebody_deleted(self):
+        self.install()
+        os.unlink(self.unit)
+        os.kill(int(json.loads(text_of(self.folder, "status.json"))["process"].split()[1]), 9)
+        self.until(True, lambda: self.do("look")["is_left"])
+        self.do("clear")
+        self.assertEqual((self.job(self.USER), self.files()), (None, {}))
+
+    def test_a_job_that_did_not_end_after_a_failed_install_goes_away_with_remove(self):
+        self.fail_at("stop")
+        answer = self.answer(self.click("install", BROKEN, code=SHORT, data="~/.t3"))
+        self.assertEqual((answer["state"], self.files(), bool(self.job(self.USER))), ("failed", {}, True))
+        self.fail_at()
+        self.do("remove")
+        self.assertEqual(self.job(self.USER), None)
+
+    def test_the_commands_do_not_change_a_file_that_a_person_made(self):
+        os.makedirs(self.units)
+        for text in self.STRANGE:
+            with open(self.unit, "w", encoding="utf-8") as file:
+                file.write(text)
+            for word in ("setup", "remove"):
+                with self.subTest(word, text=text):
+                    self.assertIn("did not make", self.command(word, MOD))
+                    self.assertEqual((text_of(self.unit), self.starts()), (text, 0))
+
+    def test_a_change_waits_for_a_program_that_ends_slowly(self):
+        """launchd says at once that the job ends, and refuses the new job until it ended."""
+        self.answer(self.click("install", version("1.9.0", reader="\nif '__file__' in globals():\n    import atexit, time\n    atexit.register(time.sleep, 1)\n"), data="~/.t3"))
+        answer = self.do("change", detect=False)
+        self.assertEqual((answer["state"], answer["service"]["detect"], len(self.programs())), ("ok", False, 1), answer)
+
     def test_a_job_of_another_file_with_our_label_stays(self):
         os.makedirs(self.units)
         mine = os.path.join(self.units, "mine.plist")
@@ -1156,6 +1220,7 @@ class OnMac(Launchd, InstallTest):
         before = self.files(), self.job(self.USER)
         answer = self.do("install", data="~/.t3")
         self.assertEqual((answer["state"], "mine.plist" in answer["reason"]), ("failed", True), answer)
+        self.assertIn("nothing to remove", self.command("remove", MOD))
         self.assertEqual((self.files(), self.job(self.USER)), before)
 
     def test_a_job_that_somebody_switched_off_starts_after_a_click(self):
@@ -1225,7 +1290,7 @@ class OnMac(Launchd, InstallTest):
     @unittest.skipUnless(shutil.which("lsof"), "needs lsof")
     def test_without_proc_a_look_finds_a_directory_that_a_program_has_open(self):
         self.proc = os.path.join(self.home, "no-proc")
-        other = os.path.join(self.home, "data", "my  t3")
+        other = os.path.join(self.home, "data", "my  t3 é 教")
         os.makedirs(os.path.join(other, "userdata"))
         shutil.copy(self.t3.database, os.path.join(other, "userdata"))
         code = "import sys, time; file = open(sys.argv[1]); print(flush=True); time.sleep(60)"

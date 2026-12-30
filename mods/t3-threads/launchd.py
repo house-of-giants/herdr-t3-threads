@@ -27,6 +27,7 @@ LOGIN = "each login at the screen"  # When it starts the program.
 KEPT = ("XDG_RUNTIME_DIR",)  # herdr-core puts its socket there. macOS does not set it, but a person can.
 NEWLINE = ""  # A property list can be binary, so no sign of it must change.
 ANSWER = 60  # Seconds to wait for launchctl during a step that changes something.
+WAITS = 8  # Seconds to wait for launchctl when a person only looks.
 ENDS = 20  # Seconds to wait for the end of a job. launchd uses `kill -9` after 5.
 LONG = 100000  # The size of a log that is too long to keep.
 # Homebrew changes these links when it updates Python. The real path has the version, and goes away.
@@ -123,9 +124,9 @@ def domains(answer=ANSWER):
     return [user] if ask("print", gui, answer=answer).returncode else [gui, user]
 
 
-def job_in(domain):
+def job_in(domain, answer=ANSWER):
     """Give what launchd says about the job in a domain, or None if the domain does not have it."""
-    result = ask("print", f"{domain}/{LABEL}")
+    result = ask("print", f"{domain}/{LABEL}", answer=answer)
     if result.returncode == NOT_LOADED:
         return None
     if result.returncode:
@@ -206,9 +207,22 @@ def begin():
         end_in(user)
 
 
+def is_foreign(command):
+    """Tell if a person made the property list. The commands must not change it. `command` is what command_in of service.py gives."""
+    return command is None
+
+
+def is_loaded():
+    """Tell if launchd has the job of our file. It keeps the job after somebody deletes the file."""
+    return any(os.path.realpath(value_in(job, "path")) == os.path.realpath(path()) for job in map(job_in, domains()) if job)
+
+
 def is_waiting():
-    """Tell if the service is there, but only a login or a person starts it now."""
-    return not any(map(job_in, domains()))
+    """Tell if the service is there, but only a login or a person starts it now. If launchd gives no answer, nobody knows."""
+    try:
+        return not any(job_in(domain, WAITS) for domain in domains(WAITS))
+    except (OSError, SystemExit):
+        return False
 
 
 def reason():

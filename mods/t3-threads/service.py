@@ -108,6 +108,13 @@ def tried(step, *given):
         step(*given)
 
 
+def refuse_foreign():
+    """End with a message if the commands must not change the file that is there."""
+    text = unit_text()
+    if text is not None and manager.is_foreign(command_in(text)):
+        sys.exit(f"This program did not make {unit_path()}, so it does not change it. Rename or remove the file first.")
+
+
 def start(text, undo=lambda: None, confirm=lambda: None):
     """Write the unit file, and start the service. `confirm` gives an error if the program did not start.
 
@@ -147,6 +154,7 @@ def setup(command):
     """Make the service for a command. A second time, this replaces the file and the program."""
     check()  # Without an answer of the system, this is an error, and there is no file to remove.
     with alone():
+        refuse_foreign()
         start(unit(command, os.environ))
     print(f"Wrote {unit_path()}")
 
@@ -223,10 +231,12 @@ def remove():
     path = unit_path()
     file = os.path.realpath(path)  # systemd removes the unit file if it is a link. The parts are beside the target.
     with alone():
-        if not os.path.exists(path) and not installed() and not parts(file):
+        refuse_foreign()
+        has_job = os.path.exists(path) or manager.is_loaded()
+        if not has_job and not installed() and not parts(file):
             return False
         try:
-            if os.path.exists(path):
+            if has_job:
                 manager.stop()
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(path)

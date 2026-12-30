@@ -121,8 +121,11 @@ def is_earlier(owner):
     return bool(owner and re.fullmatch(r"t[0-9][0-9a-z]*", owner))
 
 
-def service_here(version):
-    """Say what the service is and what its program does now, or give None if there is no service."""
+def service_here(version, has_answer=True):
+    """Say what the service is and what its program does now, or give None if there is no service.
+
+    `has_answer` tells if systemd or launchd gives answers now.
+    """
     text = service.unit_text()
     if text is None:
         return None
@@ -140,7 +143,8 @@ def service_here(version):
                "text": f"It is in terminal {owner} of Herdr on this machine. Close that terminal. This version then starts by itself."}
     data = options_in(command)["data"]
     return {"kind": "own" if is_own else "other", "path": short(folder), "version": have, **options_in(command),
-            "data": short(data) if data else None, "runs": bool(owner), "waits": not owner and service.manager.is_waiting(), "now": now, "problem": saved.get("problem"),
+            "data": short(data) if data else None, "runs": bool(owner),
+            "waits": has_answer and not owner and service.manager.is_waiting(), "now": now, "problem": saved.get("problem"),
             "is_newer": number_of(have) > number_of(version),
             # The second case is an update that ended before the new program started.
             "is_old": is_own and (number_of(have) < number_of(version) or bool(owner) and saved.get("program") != os.path.realpath(folder))}
@@ -160,6 +164,12 @@ def is_left():
         return False  # Nobody can list the folder.
 
 
+def stop_left():
+    """End a job that launchd still has although its file is gone. It starts a program that is not there again and again."""
+    if service.manager.is_loaded():
+        service.manager.stop()
+
+
 def look(given):
     try:
         service.check(LOOK)
@@ -169,7 +179,7 @@ def look(given):
         trouble = said(error) if service.manager.is_here() else ""
     # `service_here` changes the environment, so it is last.
     return {"state": "ok", "manager": service.manager.KIND, "trouble": trouble, "directories": directories(given.get("data")),
-            "is_left": is_left(), "service": service_here(given["program"]["version"])}
+            "is_left": is_left(), "service": service_here(given["program"]["version"], trouble is None)}
 
 
 def check_files(program, files):
@@ -292,7 +302,7 @@ def change(given, files):
         return  # The panel saw no service, but another window was faster. Its options must stay.
     if given["do"] == "update" and not here["is_old"]:
         return  # Another window was faster.
-    if not here and sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock")):
+    if not here and not service.manager.is_loaded() and sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock")):
         raise Failed("The program already runs", "Somebody started it in a terminal. End it there with Ctrl+C. Then turn the rows on here.", "")
     if here and here["kind"] == "other" and here["is_newer"]:
         raise Failed("The other copy is newer", "The program in that folder is newer than this mod. Update the mod first.", here["path"])
@@ -333,6 +343,7 @@ def do(given, files):
     if given["do"] == "clear":
         with service.alone():
             if is_left():  # Another window can have installed the program in the meantime.
+                service.tried(stop_left)
                 service.delete(service.parts(os.path.realpath(service.unit_path())) + service.installed())
         return look(given)
     service.check()

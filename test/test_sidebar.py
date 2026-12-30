@@ -646,6 +646,8 @@ class Ends(SidebarTest):
     def test_no_row_is_left_after_each_end_of_the_program(self):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
             with self.subTest(number):
+                # The shell of a row that opens its pipe after the end of the program finds no pipe, and ends with an error.
+                self.until(True, lambda: all(self.row(each).output for each in ("a", "b")))
                 first, second = [self.row(each).program for each in ("a", "b")]
                 self.program.send_signal(number)
                 self.until({}, self.rows)
@@ -700,7 +702,7 @@ class Ends(SidebarTest):
     def test_one_failed_read_changes_nothing_but_old_rows_go_away(self):
         path = os.path.join(self.t3.state, "environment-id")
         os.rename(path, path + ".away")
-        self.reads()
+        self.reads(2, fail=True)
         self.assertEqual(sorted(self.rows()), ["a", "b"])
         self.until(({}, ("Cannot read T3 Code", "error")), lambda: (self.rows(), self.title()))
         self.assertIn("environment-id", self.core.live[self.tab].page())

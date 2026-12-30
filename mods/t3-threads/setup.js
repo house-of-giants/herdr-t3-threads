@@ -17,7 +17,7 @@ const isLoading = () => !machines().length || machines().some(each => each.layou
 
 export class Setup {
   /** `update` draws the panel again. `read` reads the threads at once, because the machine or the directory changed.
-   *  `usesBrowser` tells if a click opens a thread in the browser, although nobody gave a web address. */
+   *  `usesBrowser` tells if a click opens a thread in the browser when there is no web address of the person. */
   constructor({ update, read, usesBrowser }) {
     Object.assign(this, { update, read, usesBrowser });
     this.file = null; // settings.json, if it sets something. It comes before the choice in the panel.

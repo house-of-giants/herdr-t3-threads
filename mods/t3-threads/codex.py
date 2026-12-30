@@ -18,7 +18,7 @@ def written_by(pid):
     """Give the paths of the files that a process has open to write."""
     if not os.path.exists(reader.PROC):
         mode, found = "", []
-        for line in reader.ask("lsof", "-a", "-p", str(pid), "-Fan").splitlines():
+        for line in reader.ask("lsof", "-w", "-n", "-P", "-a", "-p", str(pid), "-Fan").splitlines():
             mode = "" if line[:1] == "f" else line[1:] if line[:1] == "a" else mode
             if line[:1] == "n" and mode in ("w", "u"):
                 found.append(line[1:])
