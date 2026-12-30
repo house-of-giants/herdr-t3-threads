@@ -834,6 +834,8 @@ class Ends(SidebarTest):
         self.until(({}, ("Cannot read T3 Code", "error")), lambda: (self.rows(), self.title()))
 
     def test_ctrl_s_does_not_leave_an_old_row(self):
+        # A row prints only after its shell switched Ctrl+S off.
+        self.until(True, lambda: all(self.row(each).output for each in ("a", "b")))
         for address in (self.tab, self.row("a").facts["address"], self.row("b").facts["address"]):
             self.core.live[address].type(b"\x13")
         time.sleep(0.2)

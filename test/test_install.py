@@ -110,7 +110,8 @@ class Launchd:
 
     KIND, PLATFORM, TOOL, UNITS, UNIT = "launchd", "darwin", "launchctl", "Library/LaunchAgents", "herdr-t3-threads.plist"
     USER, GUI = f"user/{os.getuid()}", f"gui/{os.getuid()}"
-    FIRST = [f"print {USER}", f"print {GUI}"]
+    # It asks for the domains, and then for a job without its file. Each `print` only reads.
+    FIRST = [f"print {USER}", f"print {GUI}"] * 2 + [f"print {USER}/herdr-t3-threads"]
     VERBS = {"check": "check", "enable": "print-disabled", "restart": "bootstrap", "stop": "bootout"}
     OURS = {"Label": "herdr-t3-threads", "ProgramArguments": ["python3", "/a/sidebar.py", "run"], "KeepAlive": True}
     STRANGE = [plistlib.dumps(values).decode() for values in (
@@ -1169,23 +1170,48 @@ class OnMac(Launchd, InstallTest):
                 self.env = env
         self.put_tool(launchctl)
 
-    def test_a_job_whose_file_somebody_deleted_can_start_again_and_goes_away_with_remove(self):
+    def test_a_job_whose_file_somebody_deleted_must_go_away_before_an_install(self):
+        """The running program can be newer, and without its file nothing can go back to it. Thus the panel first asks to delete it."""
+        self.install()
+        self.assertRows("a")
+        os.unlink(self.unit)
+        before = self.files(), self.programs(), self.job(self.USER)
+        answer = self.do("install", version("0.9.0"), data="~/.t3")
+        self.assertEqual((answer["state"], "Delete them" in answer["text"]), ("failed", True), answer)
+        self.assertEqual((self.files(), self.programs(), self.job(self.USER)), before)
+        self.assertEqual(self.do("look")["is_left"], True)
+        self.assertEqual(self.do("clear")["is_left"], False)
+        self.assertEqual((self.job(self.USER), self.programs(), self.files()), (None, [], {}))
+        self.install()
+        self.assertRows("a")
+
+    def test_a_job_without_its_file_that_does_not_end_keeps_its_program(self):
         self.install()
         os.unlink(self.unit)
-        self.assertEqual(self.do("install", data="~/.t3")["service"]["runs"], True)
-        self.assertRows("a")
-        self.assertEqual(len(self.programs()), 1)
-        os.unlink(self.unit)
+        before = self.files()
+        self.fail_at("stop")
+        self.assertIn(self.no("stop"), self.command("remove"))
+        self.assertEqual((self.files(), len(self.programs())), (before, 1))
+        answer = self.do("clear")
+        self.assertEqual((answer["state"], self.no("stop") in answer["reason"], self.files()), ("failed", True, before), answer)
+        self.fail_at()
         self.assertIn("The program stopped", self.command("remove"))
         self.assertEqual((self.job(self.USER), self.programs(), self.files()), (None, [], {}))
 
-    def test_delete_them_also_ends_a_job_whose_file_somebody_deleted(self):
+    def test_a_slow_launchd_does_not_make_a_look_or_the_status_fail(self):
         self.install()
-        os.unlink(self.unit)
-        os.kill(int(json.loads(text_of(self.folder, "status.json"))["process"].split()[1]), 9)
-        self.until(True, lambda: self.do("look")["is_left"])
-        self.do("clear")
-        self.assertEqual((self.job(self.USER), self.files()), (None, {}))
+        self.tool("reboot")
+        self.until(False, lambda: self.do("look")["service"]["runs"])
+        launchctl = text_of(self.bin, self.TOOL).split("\n", 1)[1]
+        self.put_tool("sleep 0.9\n" + launchctl)
+        begin = time.monotonic()
+        answer = self.do("look", code=SET_UP.replace("sys.exit(module.main", "module.LOOK = sys.modules['launchd'].WAITS = 1; sys.exit(module.main"))
+        self.assertEqual((answer["state"], answer["service"]["kind"]), ("ok", "own"))
+        self.assertLess(time.monotonic() - begin, 3, "the limit is for all questions together")
+        # launchd gives three answers, and then none.
+        self.put_tool(f'echo >> "{self.home}/asked"; [ $(wc -l < "{self.home}/asked") -le 3 ] || exit 1\n{launchctl}')
+        self.assertIn("The program does not run", self.command("status"))
+        self.put_tool(launchctl)
 
     def test_a_job_that_did_not_end_after_a_failed_install_goes_away_with_remove(self):
         self.fail_at("stop")

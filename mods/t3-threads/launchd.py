@@ -102,7 +102,7 @@ def ask(*words, answer=ANSWER):
     try:
         return subprocess.run(["launchctl", *words], capture_output=True, text=True, errors="replace", timeout=answer)
     except subprocess.TimeoutExpired:
-        sys.exit(f"`launchctl {' '.join(words)}` gave no answer in {answer} seconds.")
+        sys.exit(f"`launchctl {' '.join(words)}` gave no answer in {answer:.0f} seconds.")
 
 
 def error_in(result):
@@ -118,10 +118,10 @@ def launchctl(*words, answer=ANSWER):
 
 
 def domains(answer=ANSWER):
-    """Give the domains that are there now. The first one is the right one for the job."""
-    gui, user = f"gui/{os.getuid()}", f"user/{os.getuid()}"
+    """Give the domains that are there now. The first one is the right one for the job. `answer` is the limit for both questions together."""
+    gui, user, end = f"gui/{os.getuid()}", f"user/{os.getuid()}", time.monotonic() + answer
     launchctl("print", user, answer=answer)
-    return [user] if ask("print", gui, answer=answer).returncode else [gui, user]
+    return [user] if ask("print", gui, answer=max(end - time.monotonic(), 0.1)).returncode else [gui, user]
 
 
 def job_in(domain, answer=ANSWER):
@@ -212,17 +212,29 @@ def is_foreign(command):
     return command is None
 
 
+def jobs():
+    """Give the job in each domain, or None for a domain without it. WAITS is the limit for all questions together."""
+    end = time.monotonic() + WAITS
+    return {domain: job_in(domain, max(end - time.monotonic(), 0.1)) for domain in domains(WAITS)}
+
+
 def is_loaded():
     """Tell if launchd has the job of our file. It keeps the job after somebody deletes the file."""
-    return any(os.path.realpath(value_in(job, "path")) == os.path.realpath(path()) for job in map(job_in, domains()) if job)
+    return any(os.path.realpath(value_in(job, "path")) == os.path.realpath(path()) for job in jobs().values() if job)
+
+
+def waiting_for():
+    """If only a login or a person starts the service now, give the domain for it. If launchd gives no answer in time, give None."""
+    try:
+        found = jobs()
+        return None if any(found.values()) else next(iter(found))
+    except (OSError, SystemExit):
+        return None
 
 
 def is_waiting():
-    """Tell if the service is there, but only a login or a person starts it now. If launchd gives no answer, nobody knows."""
-    try:
-        return not any(job_in(domain, WAITS) for domain in domains(WAITS))
-    except (OSError, SystemExit):
-        return False
+    """Tell if the service is there, but only a login or a person starts it now."""
+    return bool(waiting_for())
 
 
 def reason():
@@ -238,7 +250,8 @@ def reason():
 
 def advice():
     """Say what a person can do if the program does not run."""
-    if is_waiting():
+    domain = waiting_for()
+    if domain:
         return (f"After a restart, a Mac starts it only when you log in at the screen. To start it now:"
-                f" launchctl bootstrap {domains()[0]} {shlex.quote(path())}")
+                f" launchctl bootstrap {domain} {shlex.quote(path())}")
     return f"It starts again in a few seconds. If not, this says why: tail {shlex.quote(log())}"

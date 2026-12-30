@@ -232,11 +232,13 @@ def remove():
     file = os.path.realpath(path)  # systemd removes the unit file if it is a link. The parts are beside the target.
     with alone():
         refuse_foreign()
-        has_job = os.path.exists(path) or manager.is_loaded()
-        if not has_job and not installed() and not parts(file):
+        has_job = not os.path.exists(path) and manager.is_loaded()
+        if has_job:
+            manager.stop()  # After an error here, the program still runs, so its files must stay.
+        elif not os.path.exists(path) and not installed() and not parts(file):
             return False
         try:
-            if has_job:
+            if os.path.exists(path):
                 manager.stop()
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(path)

@@ -155,13 +155,18 @@ def said(error):
     return reader.clean(str(error)).replace("`", "")
 
 
-def is_left():
-    """Tell if files of a set-up are there that nothing uses. A person can run them in a terminal, without a service."""
+def is_left(has_answer=True):
+    """Tell if files of a set-up are there that nothing uses. A person can run them in a terminal, without a service.
+
+    On a Mac, a job whose file somebody deleted is such a thing too, also while its program runs.
+    """
     try:
+        if has_answer and service.unit_text() is None and service.manager.is_loaded():
+            return True
         return (service.unit_text() is None and not sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock"))
                 and bool(service.installed() or service.parts(os.path.realpath(service.unit_path()))))
-    except OSError:
-        return False  # Nobody can list the folder.
+    except (OSError, SystemExit):
+        return False  # Nobody can list the folder, or launchd gives no answer.
 
 
 def stop_left():
@@ -179,7 +184,7 @@ def look(given):
         trouble = said(error) if service.manager.is_here() else ""
     # `service_here` changes the environment, so it is last.
     return {"state": "ok", "manager": service.manager.KIND, "trouble": trouble, "directories": directories(given.get("data")),
-            "is_left": is_left(), "service": service_here(given["program"]["version"], trouble is None)}
+            "is_left": is_left(trouble is None), "service": service_here(given["program"]["version"], trouble is None)}
 
 
 def check_files(program, files):
@@ -302,7 +307,9 @@ def change(given, files):
         return  # The panel saw no service, but another window was faster. Its options must stay.
     if given["do"] == "update" and not here["is_old"]:
         return  # Another window was faster.
-    if not here and not service.manager.is_loaded() and sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock")):
+    if not here and service.manager.is_loaded():
+        raise Failed("The program runs without its service", "The file of its service is gone. Click Delete them below. Then turn the rows on again.", short(service.unit_path()))
+    if not here and sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock")):
         raise Failed("The program already runs", "Somebody started it in a terminal. End it there with Ctrl+C. Then turn the rows on here.", "")
     if here and here["kind"] == "other" and here["is_newer"]:
         raise Failed("The other copy is newer", "The program in that folder is newer than this mod. Update the mod first.", here["path"])
@@ -343,7 +350,7 @@ def do(given, files):
     if given["do"] == "clear":
         with service.alone():
             if is_left():  # Another window can have installed the program in the meantime.
-                service.tried(stop_left)
+                stop_left()  # After an error here, the program still runs, so its files must stay.
                 service.delete(service.parts(os.path.realpath(service.unit_path())) + service.installed())
         return look(given)
     service.check()

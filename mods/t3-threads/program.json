@@ -12,9 +12,9 @@
     "finder.py": "74a9af4f11601ea1f4b279271aafd5e9025e05f7bcd7ff445c6e703aee25bf5f",
     "threads.py": "8cd9ca74f4d98542878a458dfe6d50ab36c7c93f3d85c6effb00d30c6cf8e61c",
     "systemd.py": "758291205c7ac8261bff3321c312e145abec367d7352db226f18bf7059bcad53",
-    "launchd.py": "20d2d6f11ed2ce1103dc5c0e87fe6ada5dae3aa4fbdf0b1b2a83e0e80dc8988f",
-    "service.py": "cd50bb0d4fe7d6bba6caf452db2774883f1f7d2664f05ee666d6eb75909784a7",
+    "launchd.py": "dbd167567d6400284279e6c22c5f44cfb3e564bf5945035e87bf86e4b5e4698a",
+    "service.py": "093294ae00579061f5f85d812829905b12c94160edef8f52fd984f870dc93eaa",
     "sidebar.py": "40b06d08acb9be0f8d2a42ba399bda9bd7f70f27e13df27e815ffcff333276a4",
-    "install.py": "d97bed466de5bd0de77c58f8eee056d3739898cf5ecc7448cf9ba5da20fe5316"
+    "install.py": "7284d66c2789bf664cd32cf39b1f23ecee1ff5bd916b5a16047c9654b5f0f367"
   }
 }
