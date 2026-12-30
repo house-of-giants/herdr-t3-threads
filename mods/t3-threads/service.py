@@ -208,24 +208,29 @@ def installed():
         paths = [os.path.join(folder, name) for name in os.listdir(folder)]
     except (FileNotFoundError, NotADirectoryError):
         return []
-    # The links are first. If something kills the clean-up, no link to a deleted folder stays, because the way back could use it.
+    # The links are first. A link without its folder is not ours, so it must not stay if something kills the clean-up.
     return sorted(filter(is_ours, paths), key=os.path.islink, reverse=True)
+
+
+def has_mark(folder):
+    try:
+        with open(os.path.join(folder, MARK), encoding="utf-8") as file:
+            return file.read() == os.path.basename(folder)
+    except (OSError, ValueError):
+        return False  # There is no MARK, or it is not a file that install.py wrote.
 
 
 def is_ours(path):
     name, form = os.path.basename(path), r"[0-9.]+-[a-z0-9_]{8}"
     if os.path.islink(path):
-        target = os.path.join(os.path.dirname(path), os.readlink(path))
-        return name in LINKS and bool(re.fullmatch(form, os.readlink(path))) and (is_ours(target) or not os.path.lexists(target))
+        target = os.readlink(path)
+        return name in LINKS and bool(re.fullmatch(form, target)) and has_mark(os.path.join(os.path.dirname(path), target))
     if not os.path.isdir(path) or not re.fullmatch(form, name):
         return False
     try:
-        if not os.listdir(path):
-            return True
-        with open(os.path.join(path, MARK), encoding="utf-8") as file:
-            return file.read() == name
-    except (OSError, ValueError):
-        return False  # There is no MARK, or it is not a file that install.py wrote.
+        return has_mark(path) or not os.listdir(path)
+    except OSError:
+        return False  # Nobody can list the folder.
 
 
 def parts(path):

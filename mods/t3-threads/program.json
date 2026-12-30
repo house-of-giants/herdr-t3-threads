@@ -11,8 +11,8 @@
     "record.py": "7350d8c01cae14f59775abe0f970c2ffd8dc1b80792bdd0b9dd5cb5edfeff7c6",
     "finder.py": "74a9af4f11601ea1f4b279271aafd5e9025e05f7bcd7ff445c6e703aee25bf5f",
     "threads.py": "8cd9ca74f4d98542878a458dfe6d50ab36c7c93f3d85c6effb00d30c6cf8e61c",
-    "service.py": "54182bc676fb35a0f6a005e35d7fd38e35ddce48acdd94e4cdfdf7dab3947e41",
-    "sidebar.py": "e6267fede900eecb2565dcdc6d1eb69d44e8816fac94a43956b47f98449ed8a1",
-    "install.py": "4da4fa9fde64af0cc7017fce7466c24271a8193fe809bd3aadb177c8337917bb"
+    "service.py": "595152741bac6efa72c63317d2a3d9b710868bdbf9a4fddda004413875d12e3d",
+    "sidebar.py": "b72357bc717c1621e03e75716e11ba55a088a2cfb2023ba379711f79ea222edf",
+    "install.py": "56e04bed7236ba12a38d5872cad9a1a018fb6065bcee41052c179fe229084b34"
   }
 }

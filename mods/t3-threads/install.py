@@ -236,17 +236,22 @@ def clear_old():
     """Remove what the service does not use: earlier versions, and all files of an install that failed or did not end."""
     command = service.command_in(service.unit_text() or "")
     # The service can also run from the real folder, if the person ran `setup` there. And `current` has a second path if the home folder is a link.
-    keep = [os.path.basename(os.path.dirname(path)) for path in (command[1], os.path.realpath(command[1]))] if command else ()
+    folders = [os.path.dirname(path) for path in (command[1], os.path.realpath(command[1]))] if command else ()
+    root = os.path.realpath(os.path.dirname(current()))
+    keep = [os.path.basename(folder) for folder in folders if os.path.realpath(os.path.dirname(folder)) == root]  # A clone can have the name `current` too.
     for path in service.installed():
         if os.path.basename(path) not in keep:
             service.tried(service.delete, [path])  # What stays goes away the next time.
     service.delete([])
 
 
-def confirm(begin):
-    """Wait for the first read of the new program. If the program does not start, or if it ends, give an error."""
+def confirm(begin, has_earlier):
+    """Wait for the first read of the new program. If the program does not start, or if it ends, give an error.
+
+    A program that waits for Herdr has no read. If there is an earlier program, only a read permits to delete it.
+    """
     session, end, seen = sidebar.folder_here(), time.monotonic() + STARTS, False
-    is_held = False
+    waits = ""
     while time.monotonic() < end:
         saved, owner = sidebar.saved_status(session), sidebar.owner_of(os.path.join(session, "lock"))
         now = saved.get("now") or {}
@@ -256,13 +261,15 @@ def confirm(begin):
             break
         if owner and (is_new or is_earlier(owner)):  # The service waits for the end of the first version.
             seen = True
-            is_held = is_new and now["title"] in sidebar.HELD
-            if not is_held and now.get("title") != "Starting":
+            if is_earlier(owner):
+                now = dict(zip(("state", "title", "text"), sidebar.earlier_version(owner)))
+            waits = f"{now['title']}: {now['text']}" if now["title"] in sidebar.HELD else ""
+            if now["title"] != "Starting" and not (waits and has_earlier):
                 return
         time.sleep(0.05)
     else:
-        if is_held:
-            return  # The program runs, but Herdr is slow. To go back does not help.
+        if waits:
+            raise Failed("The new program did not start", f"It still waited for Herdr after {STARTS} seconds, so this machine is as it was before.", said(waits))
     raise Failed("The new program did not start", "It ended or gave no answer, so this machine is as it was before.", f"journalctl --user -u {service.NAME} shows why.")
 
 
@@ -301,7 +308,7 @@ def change(given, files):
         if not has_files:
             check_files(given["program"], files)
             point_to(put(given["program"], files))
-        service.start(unit, undo=point_back, confirm=lambda: confirm(begin))
+        service.start(unit, undo=point_back, confirm=lambda: confirm(begin, text is not None))
     except BaseException:
         service.tried(point_back)  # A step before `start` can fail too.
         raise

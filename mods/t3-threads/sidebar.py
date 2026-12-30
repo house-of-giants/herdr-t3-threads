@@ -51,7 +51,7 @@ POLL = 5  # Seconds between two reads.
 OLD = 12  # Seconds after which the last good answer is too old to show.
 ANSWER = 3  # Seconds to wait for an answer of herdr-core.
 CRASHED = "The program had an error and ended"
-HELD = "Waiting for old rows", "No answer from Herdr"  # The first read can still be missing.
+HELD = "Waiting for old rows", "No answer from Herdr", "An earlier version still runs"  # The first read can still be missing.
 WAIT = 5  # Seconds that `setup` waits for the first read.
 LOOK = 1  # Seconds between two looks of the tab at the status.
 ENDING = 1  # Seconds to wait for the end of a row. herdr-core needs half a second if a program ignores its signal.
@@ -545,6 +545,9 @@ class Status:
 
     def __init__(self, folder):
         self.folder, self.now, self.problem = folder, None, saved_status(folder).get("problem")
+        self.starts()
+
+    def starts(self):
         self.show("idle", "Starting", "The first read is not complete.")
 
     def show(self, state, title, text, hint=""):
@@ -579,7 +582,7 @@ def current(folder):
 
 
 def earlier_version(address):
-    return "error", "An earlier version still runs", (f"It is in terminal {address}. End it with this command in the same Herdr:"
+    return "error", HELD[2], (f"It is in terminal {address}. End it with this command in the same Herdr:"
                                                        f" hc kill {address}. A few seconds later, the service starts this version.")
 
 
@@ -761,6 +764,7 @@ def serve(options, folder):
     try:
         with Keys():
             wait_for_old_rows(core, status, lock, folder)
+            status.starts()  # The set-up must see that the wait is over, but the read is not.
             run(core, sidebar, status, options, folder, lock, found)
     except Exception as error:
         status.show("error", CRASHED, f"{type(error).__name__}: {reader.clean(str(error))}")

@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import json
 import os
@@ -512,6 +513,16 @@ class Moves(InstallTest):
         self.assertInCharge(before)
         self.assertRows("a")
 
+    def test_a_link_of_the_person_to_an_empty_or_a_missing_folder_stays(self):
+        os.makedirs(os.path.join(self.root, "1.0.0-original"))
+        for name, target in (("current", "1.0.0-original"), ("current.old", "1.0.0-original"), ("current.new", "1.0.0-personal")):
+            with self.subTest(name):
+                path = os.path.join(self.root, name)
+                os.symlink(target, path)
+                self.assertEqual(self.do("install", data="~/.t3").get("title"), "Another file has this name")
+                self.assertEqual((os.readlink(path), os.path.exists(self.unit)), (target, False))
+                os.unlink(path)
+
     @unittest.skipIf(os.getuid() == 0, "root can read everywhere")
     def test_a_folder_whose_mark_nobody_can_read_is_not_ours(self):
         """An error here would stop each step, although the folder is not a part of the program."""
@@ -599,6 +610,13 @@ class Moves(InstallTest):
                     self.assertInCharge(before)
         self.assertEqual(self.files(), before)
 
+    def test_a_take_over_that_fails_leaves_nothing_if_the_clone_has_the_name_current(self):
+        clone = self.clone(place="current")
+        self.fail_at("restart", "once")
+        self.assertEqual(self.do("install")["state"], "failed")
+        self.assertEqual((self.programs(), os.path.lexists(self.root)), ([clone], False))
+        self.assertEqual(self.do("install")["state"], "ok")
+
     def test_a_newer_clone_is_not_replaced(self):
         clone = self.clone()
         with open(os.path.join(clone, "program.json"), "w", encoding="utf-8") as file:
@@ -678,12 +696,39 @@ class Update(InstallTest):
         self.assertInCharge(before)
         self.assertEqual(len(self.programs()), 1)
 
-    def test_a_new_program_that_only_waits_for_herdr_stays(self):
+    def test_a_wait_for_herdr_that_is_too_long_goes_back(self):
+        """Nobody knows then if the new program works, so the one that worked must stay."""
         self.install()
         self.assertRows("a")
-        self.core.slow = 8
-        answer = self.answer(self.click("update", version("1.9.0"), code=SET_UP.replace("sys.exit(module.main", "module.STARTS = 5; sys.exit(module.main")))
-        self.assertEqual((answer["state"], answer["service"]["version"], answer["service"]["now"]["title"]), ("ok", "1.9.0", "Waiting for old rows"))
+        before = self.files()
+        for seconds, limit in ((4, 2.5), (4, 5)):  # At the limit, the program waits, or its first read is not complete.
+            with self.subTest(limit):
+                self.core.slow = seconds
+                answer = self.answer(self.click("update", SLOW, code=SET_UP.replace("sys.exit(module.main", f"module.STARTS = {limit}; sys.exit(module.main")))
+                self.assertEqual((answer["state"], "Waiting for old rows" in answer["reason"]), ("failed", limit < seconds), answer)
+                self.assertInCharge(before)
+                self.core.slow = 0
+                self.until("T3 threads", lambda: self.do("look")["service"]["now"]["title"])
+
+    def test_an_earlier_version_in_a_tab_does_not_end_the_wait_for_the_first_read(self):
+        self.install()
+        before = self.files()
+        tab = self.core.run(["sh", "-c", "sleep 60", "sidebar.py"], labels={"herdr.tab": "x"}).facts["address"]
+        folder = os.path.join(self.home, ".local/state/herdr-t3-threads/sidebar-other")
+        os.mkdir(folder)
+        with open(os.path.join(folder, "lock"), "w", encoding="utf-8") as lock:
+            lock.write(tab)
+            lock.flush()
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            answer = self.answer(self.click("update", CRASHING, code=SET_UP.replace("sys.exit(module.main", "module.STARTS = 4; sys.exit(module.main")))
+        self.assertEqual((answer["state"], "An earlier version still runs" in answer.get("reason", "")), ("failed", True), answer)
+        self.assertInCharge(before)
+
+    def test_a_first_install_does_not_wait_for_herdr(self):
+        """There is no program to go back to, and the panel shows why the new one waits."""
+        self.core.broken = lambda method: True
+        service = self.install()
+        self.assertEqual((service["runs"], service["now"]["title"]), (True, "No answer from Herdr"))
 
     def test_an_update_that_was_killed_does_not_lose_the_program_that_worked(self):
         self.install()
