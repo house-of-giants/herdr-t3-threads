@@ -270,7 +270,7 @@ python3 ~/.local/share/herdr-t3-threads/current/sidebar.py status
 | `sidebar.py tab` | Shows the threads that have no agent below this tab of Herdr. |
 | `sidebar.py remove` | Stops the program, and removes the service and the installed files. |
 
-Without the panel, get the files with `git clone` on the machine that has T3 Code, and use `herdr-t3-threads/mods/t3-threads/sidebar.py`. The service then runs from the clone. To update it, use `git pull` and then start it again: `systemctl --user restart herdr-t3-threads` on Linux, or `launchctl kickstart -k user/$(id -u)/herdr-t3-threads` on a Mac. If you are logged in at the screen of the Mac, use `gui` in place of `user`.
+Without the panel, get the files with `git clone` on the machine that has T3 Code, and use `herdr-t3-threads/mods/t3-threads/sidebar.py`. The service then runs from the clone. To update it, use `git pull` and then start it again: `systemctl --user restart herdr-t3-threads` on Linux, or `launchctl kickstart -k user/$(id -u)/herdr-t3-threads` on a Mac. After a restart of a Mac that you use only over SSH, launchd does not have the service yet, and that command cannot start it. Then use `launchctl bootstrap user/$(id -u) ~/Library/LaunchAgents/herdr-t3-threads.plist`. If you are logged in at the screen of the Mac, use `gui` in place of `user` in both commands.
 
 ### Options
 
