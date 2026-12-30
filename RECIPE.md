@@ -49,7 +49,7 @@ When there is no list, the panel has a 13px title and a 12px `muted` text: no ac
 
 **The set-up** takes the place of the list. It has 16px at the sides and 12px between its parts. A title is 14px, a text is 12 or 12.5px in `muted`, and a reason from a program is 11px in `dim`. A button is 30px high with 8px corners. The main button has `solid` and `solid_foreground`, and all others have `raised` and a border in `input`. The screens:
 
-- **The offer.** What the rows are, what the button installs and on which machine, **Turn on** and **Not now**. Below that are the options: a switch for the session logs, the machine, the directory of T3 Code and the web address. Each option is one line with its value, and **Change** at the right. If something ended an earlier step, for example a power cut, a line offers to delete its files.
+- **The offer.** What the rows are, what the button installs and on which machine, **Turn on** and **Not now**. Below that are the options: a switch for the session logs, the machine, the directory of T3 Code and the web address. Each option is one line with its value, and **Change** at the right. If something ended an earlier step, for example a power cut, a line offers to delete its files. T3 Code not found, no systemd and **Which T3 Code?** have the same line.
 - **Where is T3 Code?** One card for each machine, with what the panel found there and a chevron, or "In use" at the machine of now. It shows only if more than one machine can be right, or none.
 - **Which T3 Code?** One card for each directory, and a field for another one.
 - **The state.** A `raised` box with what the program does now, the last problem, the same options, **Remove…** and the version. For a program from another folder, it has **Use the copy of this mod**. After an update that failed, it has **Update the program**. The button that confirms a remove has its text in `blocked`.
@@ -86,7 +86,7 @@ In the set-up:
 - Nothing installs before a click, and `herdr-app check` starts no program.
 - The panel asks each machine that Herdr has. If exactly one has T3 Code, it takes that one. If a machine does not answer, it asks again the next time. It never chooses between two machines or two directories.
 - A click on **Turn on** puts the files in a new folder on the machine with T3 Code, changes one link to it, and starts the service. A second click, or a click in another window, waits and then finds nothing to do.
-- If a step fails, the unit file and the link go back to what they were, and the earlier program continues. A new program that ends before its first read is such a failure too. The panel shows the first error.
+- If a step fails, the unit file and the link go back to what they were, and the earlier program continues. A new program that ends before its first read, or has no read in 20 seconds, is such a failure too. A wait for Herdr is not a read, but a program that still waits for Herdr after 20 seconds stays. The panel shows the first error.
 - When the panel opens and the installed program is older than the mod, it replaces the files and starts the program again, one time. A newer program stays.
 - A service from another folder shows its options. It changes only after a click. Then only the path of the program in the unit file changes.
 - **Remove…** asks one time. Then the service, its unit file and the files of the program are gone. The records of the threads stay, and so do all files that the panel did not make, for example a clone in the same folder.
@@ -125,6 +125,8 @@ The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. 
 
 For the set-up, the input also has `install.py` and all files that it installs, about 130 KB. They go to `~/.local/share/herdr-t3-threads/<version>-<random>/`. The link `current` in the same folder names the one in use, and the unit file has the path of that link. A lock (`flock`) lets only one set-up run at a time.
 
+Each of these folders has a file `.installed` with the name of the folder in it. It is the first file that comes and the last one that goes. Only a folder with this file, or an empty one with such a name, is a folder of the panel. A link is one of the panel only if its folder is. During a step, `current.old` names the earlier version, and `<unit file>.saved-by-t3-threads` is the copy of the unit file.
+
 The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads/<thread id>.json`, with a terminal or with an agent session. If there is no record, it comes from a file with the same form in the folder `found`, which `finder.py` writes. A terminal matches only if it has the start time that is in the record. A session matches only if exactly one terminal has it. If the terminal is a helper, its `parent` leads to the agent that Herdr lists.
 
 `finder.py` takes a session as the agent of a thread only if one call in the log of that session has three things: the command runs `t3 thread start`, the output of the same call has the thread id, and T3 Code created the thread between the start and the end of the call. If more threads fit than the call has starts, none counts. Two such sessions give no agent, and the file then has the name `none`, so that a later start does not choose one of them. The panel reads only the files, and no command in a log.
@@ -152,6 +154,8 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - Herdr loads a mod again after each file that somebody copies. For a moment, the files can be of two versions. Compare the hashes before you install them.
 - A save of any file in the folder of the mod loads the panel again. Keep choices in `setShared`, and not in a file there.
 - A link cannot change its target in one step. Make a new link beside it, and then rename it over the old one.
+- A name does not show who made a file. Put a mark in each folder that you make, and delete only folders with that mark. People make copies with `.old` at the end, so use a longer end for your own.
+- A step can end at any moment. Write the mark first and delete it last. Delete a link before its folder.
 - systemd keeps the unit file that it read. After you put an old file back, run `daemon-reload` again.
 - A way back must not need space on the disk. Write the copy of the old file before the change, and only rename it after an error.
 - T3 Code has no file that names its data directory. A program that runs has its database open, and `/proc/<pid>/fd` shows that on Linux.
