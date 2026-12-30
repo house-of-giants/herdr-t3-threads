@@ -111,6 +111,8 @@ test("a failed read is never an empty list", () => {
   assert.deepEqual([offline.title, offline.reason], ["Cannot reach box", "Connection refused"]);
   assert.equal(problemOf({ error: "`herdr.exec`: box is unreachable: cannot reach me@box.example.com: Connection refused" }, "box").reason, "Connection refused");
   assert.equal(problemOf({ code: 1, stderr: "xcode-select: note: no developer tools were found" }, null).kind, "python");
+  assert.deepEqual(["This Mac has no Python 3.\n", "sh: 1: exec: python3: not found"].map(stderr => problemOf({ code: 127, stderr }, "mini")).map(each => [each.title, each.reason.includes("xcode-select --install")]),
+    [["Python 3 not found", true], ["Python 3 not found", false]], "only a Mac has this command");
 });
 
 test("a failed read shows its own problem and not the last answer without a list", () => {

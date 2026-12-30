@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { beforeEach, test } from "node:test";
 import { cx, find, herdr, reset, settled, texts, tick, urlOf } from "./herdr_stub.js";
 
@@ -104,8 +107,8 @@ test("with a machine in the settings, one program runs there and gets its termin
   herdr.settings = '{"machine": "box", "data": "/srv/t3"}';
   const panel = await start(answer({ threads: [withAgent("box/t1", "t1")] }));
   const [[program, given, { on }], ...others] = herdr.execs;
-  assert.deepEqual([program, on, others.length], ["python3", "box", 0]);
-  assert.deepEqual(JSON.parse(given[3]).input, { data: "/srv/t3", terminals: [
+  assert.deepEqual([program, on, others.length], ["sh", "box", 0]);
+  assert.deepEqual(JSON.parse(given[6]).input, { data: "/srv/t3", terminals: [
     { address: "t1", agent: "hermes", pid: 7, argv: ["hermes"], created: 5, parent: null, listed: true }] });
   assert.ok(find(panel.render(), "group-box/t1"));
 });
@@ -118,6 +121,33 @@ test("the program that the panel sends runs without a file of the mod, also with
   const [[program, given]] = herdr.execs;
   const said = execFileSync(program, given, { cwd: "/", encoding: "utf8" });
   assert.deepEqual(JSON.parse(said), { state: "not_found", data: "/no/such/文件夹 🎉" });
+});
+
+test("on a Mac, the panel never starts /usr/bin/python3, which can open an install window", async () => {
+  await start(answer());
+  const [[program, given]] = herdr.execs;
+  assert.ok(given[1].includes(" /opt/homebrew/bin /usr/local/bin "));
+  const home = await mkdtemp(join(tmpdir(), "t3-python-"));
+  try {
+    const put = async (path, text) => {
+      await mkdir(dirname(join(home, path)), { recursive: true });
+      await writeFile(join(home, path), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+    };
+    const say = name => `echo "${name}: $*"`;
+    await put("bin/uname", "echo Darwin");
+    await put("bin/xcode-select", `[ "$*" = -p ] && [ -d "${home}/the tools" ] && echo "${home}/the tools"`);
+    await mkdir(join(home, "link"));
+    await symlink("/usr/bin/python3", join(home, "link/python3")); // Another name of the same file.
+    // The real folders of Homebrew can have a Python on the computer that runs this test.
+    const script = given[1].replace("/opt/homebrew/bin /usr/local/bin", `${home}/arm ${home}/intel`);
+    const started = () => spawnSync(program, ["-c", script, "sh", "-I", "a  b"], { encoding: "utf8", env: { PATH: `${home}/link:${home}/bin:/usr/bin/:/usr/bin:/bin` } });
+    const none = started();
+    assert.deepEqual([none.status, none.stdout, none.stderr], [127, "", "This Mac has no Python 3.\n"]);
+    for (const [path, name] of [["the tools/usr/bin/python3", "tools"], ["intel/python3", "intel"], ["arm/python3", "arm"], ["bin/python3", "own"]]) {
+      await put(path, say(name));
+      assert.equal(started().stdout, `${name}: -I a  b\n`, "the one in PATH comes first, and the developer tools come last");
+    }
+  } finally { await rm(home, { recursive: true }); }
 });
 
 test("a change of the settings removes the list of the old T3 Code", async () => {

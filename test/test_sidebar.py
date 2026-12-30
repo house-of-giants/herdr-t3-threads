@@ -97,6 +97,14 @@ class SidebarTest(ReaderTest):
         self.core = Core(self.home)
         self.addCleanup(self.core.close)
 
+    def run_as_on(self, platform):
+        """Let each program of the test see the name of another system. Python reads this file at its start, but not with `-I`."""
+        folder = os.path.join(self.home, "platform")
+        os.mkdir(folder)
+        with open(os.path.join(folder, "sitecustomize.py"), "w", encoding="utf-8") as file:
+            file.write(f"import sys\nsys.platform = {platform!r}\n")
+        self.core.env.update(PYTHONPATH=folder)
+
     def record(self, thread_id, terminal):
         folder = os.path.join(self.home, ".local/state/herdr-t3-threads")
         created = next(each["created_ms"] for each in self.terminals() if each["address"] == terminal)
@@ -638,6 +646,8 @@ class Ends(SidebarTest):
     def test_no_row_is_left_after_each_end_of_the_program(self):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):
             with self.subTest(number):
+                # The shell of a row that opens its pipe after the end of the program finds no pipe, and ends with an error.
+                self.until(True, lambda: all(self.row(each).output for each in ("a", "b")))
                 first, second = [self.row(each).program for each in ("a", "b")]
                 self.program.send_signal(number)
                 self.until({}, self.rows)
@@ -692,7 +702,7 @@ class Ends(SidebarTest):
     def test_one_failed_read_changes_nothing_but_old_rows_go_away(self):
         path = os.path.join(self.t3.state, "environment-id")
         os.rename(path, path + ".away")
-        self.reads()
+        self.reads(2, fail=True)
         self.assertEqual(sorted(self.rows()), ["a", "b"])
         self.until(({}, ("Cannot read T3 Code", "error")), lambda: (self.rows(), self.title()))
         self.assertIn("environment-id", self.core.live[self.tab].page())
@@ -824,6 +834,8 @@ class Ends(SidebarTest):
         self.until(({}, ("Cannot read T3 Code", "error")), lambda: (self.rows(), self.title()))
 
     def test_ctrl_s_does_not_leave_an_old_row(self):
+        # A row prints only after its shell switched Ctrl+S off.
+        self.until(True, lambda: all(self.row(each).output for each in ("a", "b")))
         for address in (self.tab, self.row("a").facts["address"], self.row("b").facts["address"]):
             self.core.live[address].type(b"\x13")
         time.sleep(0.2)
@@ -1188,8 +1200,11 @@ class Limits(BackgroundTest):
 
 
 class Service(SidebarTest):
+    """The commands with systemd. test_install.py has the ones with launchd."""
+
     def setUp(self):
         super().setUp()
+        self.run_as_on("linux")
         self.agent = self.core.agent()
         self.t3.thread("a", "running")
         self.record("a", self.agent)
@@ -1247,6 +1262,7 @@ echo "$*" >> {shlex.quote(self.calls)}
                 self.program.kill()
                 self.until({}, self.rows)
 
+    @unittest.skipIf(sys.platform == "darwin", "Python on macOS starts a second program, and its name shows")
     def test_the_service_runs_a_python_with_each_path(self):
         python = os.path.join(self.home, "my  $py 100% \"x\" 'y' \\z")
         os.symlink(sys.executable, python)
@@ -1352,7 +1368,7 @@ echo "$*" >> {shlex.quote(self.calls)}
 
 class Start(SidebarTest):
     def test_the_program_finds_the_socket_where_herdr_makes_it(self):
-        find = "import service; print(service.socket_of_core())"
+        find = "sys.platform = 'linux'; import service; print(service.socket_of_core())"
         code = PROGRAM.split("import sidebar")[0] + find
         for env, path in (({"HC_TERMINAL_SOCKET": "/a/b.sock"}, "/a/b.sock"), ({"XDG_RUNTIME_DIR": "/run/x"}, "/run/x/herdr-core/default.sock"),
                           ({"XDG_RUNTIME_DIR": "/run/x", "HC_SESSION": "two"}, "/run/x/herdr-core/two.sock"),

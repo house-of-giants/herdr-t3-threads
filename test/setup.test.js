@@ -55,6 +55,13 @@ test("the panel installs nothing before the click, and one click installs with w
   assert.ok(has(panel, "thread-a"));
 });
 
+test("the offer says when the program starts on that system", async () => {
+  for (const [manager, text] of [["systemd", /It starts now and after each login\. It reads/], ["launchd", /It starts now and after each login at the screen\. It reads/]]) {
+    answers({ local: machine({ manager }) });
+    assert.match(said(await open()), text, manager);
+  }
+});
+
 test("a second click during the first one does nothing", async () => {
   let end;
   answers({ local: machine() }, { install: new Promise(done => { end = () => done(machine({ service: service() })); }) });
@@ -169,7 +176,7 @@ test("the switch and the web address before the click are options of the install
 test("a change after the install changes only that option", async () => {
   answers({ local: machine({ service: service({ data: "/srv/t3", url: "https://t3.example.com" }) }) }, { change: machine({ service: service({ data: "/srv/t3" }) }) });
   const panel = await open();
-  assert.equal(JSON.parse(herdr.execs[0][1].slice(3).join("")).input.data, "/srv/t3", "the panel shows the T3 Code of the service");
+  assert.equal(JSON.parse(herdr.execs[0][1].slice(6).join("")).input.data, "/srv/t3", "the panel shows the T3 Code of the service");
   await click(panel, "sidebar-rows");
   await click(panel, "detect");
   await click(panel, "change-url");
@@ -258,7 +265,8 @@ test("each failure has a plain text", async () => {
   for (const [look, install, text] of [
     [{ ...failed, code: 127 }, null, /Python 3 not found\nThis panel needs Python 3\.9 or later on this computer/],
     [{ ...failed, stderr: "Python 3.7 is too old\n" }, null, /Python is too old\nThis computer has Python 3\.7/],
-    [machine({ has_systemd: false, systemd: "no bus" }), null, /The sidebar rows need systemd[^]*This panel shows your threads without it[^]*no bus/],
+    [machine({ trouble: "no bus" }), null, /The sidebar rows need systemd[^]*This panel shows your threads without it[^]*no bus/],
+    [machine({ manager: "launchd", trouble: "no domain" }), null, /The sidebar rows need launchd\nlaunchd does not answer on this computer[^]*no domain/],
     [NOTHING, null, /T3 Code not found/],
     [machine(), { state: "failed", title: "No permission to write", text: "Change that.", reason: "~/.config" }, /No permission to write\nChange that\.\n~\/\.config[^]*Try again/],
     [machine(), { ...failed, stderr: "Traceback\nOSError: no" }, /Could not change the sidebar rows\nTry again\.\nOSError: no/],
@@ -270,6 +278,42 @@ test("each failure has a plain text", async () => {
     assert.match(said(panel), text);
     assert.doesNotMatch(said(panel), /undefined|\[object/);
   }
+});
+
+test("the panel says that a click opens the browser when T3 Code runs here without its app", async () => {
+  herdr.machines = [LOCAL, BOX];
+  const cases = [
+    ["this computer without the app", null, {}, /Threads open in\nYour browser/, /Leave it empty to use its address on this computer\./],
+    ["this computer with the app", null, { app: true }, /Threads open in\nThe T3 Code app/, /Leave it empty to use the app\./],
+    ["another machine", "box", {}, /Threads open in\nThe T3 Code app/, /Leave it empty to use the app\./],
+    ["an address, and no app for an empty one", null, { url: "https://t3.example.com" }, /Threads open in\nhttps:\/\/t3\.example\.com/, /Leave it empty to use its address on this computer\./],
+    ["an address, and the app for an empty one", null, { url: "https://t3.example.com", app: true }, /Threads open in\nhttps:\/\/t3\.example\.com/, /Leave it empty to use the app\./],
+  ];
+  for (const [name, on, { url = null, ...document }, text, label] of cases) {
+    answers({ local: machine({ service: service({ url }) }), box: machine({ service: service() }) });
+    herdr.shared["t3-threads"] = { machine: on };
+    Object.assign(herdr, { opened: [], execs: [] });
+    const panel = await open();
+    herdr.answer = { ...threads, ...document };
+    await tick();
+    find(panel.render(), "thread-a").click({}, cx);
+    await settled();
+    assert.equal(herdr.opened.length === 1, Boolean(url) || on === null && !document.app, `${name}: the text must fit the click`);
+    await click(panel, "sidebar-rows");
+    assert.match(said(panel), text, name);
+    await click(panel, "change-url");
+    assert.match(said(panel), label, name);
+  }
+});
+
+test("a program that only a login starts says so, and the panel can start it", async () => {
+  answers({ local: machine({ service: service({ runs: false, now: null, waits: true }) }) }, { install: machine({ service: service() }) });
+  const panel = await open();
+  await click(panel, "sidebar-rows");
+  assert.match(said(panel), /The program does not run\nAfter a restart, a Mac starts it only when you log in at the screen\./);
+  await click(panel, "again");
+  assert.deepEqual(changes(), [["install", null, {}]]);
+  assert.match(said(panel), /The sidebar rows are on/);
 });
 
 test("a machine that Herdr cannot reach says so, also when it is the choice", async () => {
@@ -365,7 +409,7 @@ test("a late answer of the earlier machine is not the state of the new one", asy
 });
 
 test("the person can change the machine from each state of the program", async () => {
-  for (const state of [{ has_systemd: false, systemd: "no bus" }, { service: service({ kind: "other", path: "~/clone" }) }, { service: service({ kind: "other", path: "~/clone", is_newer: true }) },
+  for (const state of [{ trouble: "no bus" }, { service: service({ kind: "other", path: "~/clone" }) }, { service: service({ kind: "other", path: "~/clone", is_newer: true }) },
     { service: { kind: "unknown", path: "~/.config/systemd/user/herdr-t3-threads.service" } }]) {
     reset();
     herdr.machines = [LOCAL, BOX];
@@ -381,7 +425,7 @@ test("the person can change the machine from each state of the program", async (
 });
 
 test("without systemd, the panel can look again after the person started it", async () => {
-  const looks = { local: machine({ has_systemd: false, systemd: "no bus" }) };
+  const looks = { local: machine({ trouble: "no bus" }) };
   answers(looks);
   const panel = await open();
   looks.local = machine();
@@ -418,7 +462,7 @@ test("a change of settings.json forgets the answer for the earlier settings", as
   herdr.settings = '{"machine": "box"}';
   herdr.execs = [];
   await tick();
-  assert.deepEqual(herdr.execs.map(([, words]) => JSON.parse(words.slice(3).join("")).input.data), ["~/.t3"], "not one read of the earlier directory");
+  assert.deepEqual(herdr.execs.map(([, words]) => JSON.parse(words.slice(6).join("")).input.data), ["~/.t3"], "not one read of the earlier directory");
   await click(panel, "turn-on");
   assert.deepEqual(changes(), [["install", "box", { data: "~/.t3", url: null, detect: true }]]);
 });
@@ -451,7 +495,7 @@ test("the person can delete the files of a step that did not end", async () => {
 
 test("the files of a step that did not end can go away from each screen without a program", async () => {
   const two = [{ path: "~/.t3", runs: true }, { path: "~/data/t3", runs: true }];
-  for (const more of [{ directories: [] }, { directories: two }, { has_systemd: false, systemd: "no bus" }]) {
+  for (const more of [{ directories: [] }, { directories: two }, { trouble: "no bus" }]) {
     reset();
     herdr.shared["t3-threads"] = { machine: null };
     answers({ local: machine({ is_left: true, ...more }) }, { clear: { state: "failed", title: "No permission to write", text: "Change it.", reason: "" } });
@@ -493,7 +537,7 @@ test("a directory that the person types next to a service of another person is a
   panel.setup.input.type("/srv/t3");
   panel.setup.input.enter();
   await settled();
-  assert.deepEqual([changes(), JSON.parse(herdr.execs.at(-1)[1].slice(3).join("")).input.data], [[], "/srv/t3"]);
+  assert.deepEqual([changes(), JSON.parse(herdr.execs.at(-1)[1].slice(6).join("")).input.data], [[], "/srv/t3"]);
 });
 
 /** Let each call of install.py wait for its answer. `until` waits for the next call. */

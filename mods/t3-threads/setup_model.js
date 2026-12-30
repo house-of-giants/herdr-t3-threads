@@ -41,7 +41,7 @@ export function stateOf(service, busy) {
   if (busy === "clear") return { tone: "busy", title: "Deleting the files…", text: "" };
   if (busy) return { tone: "busy", title: "Starting the program…", text: "" };
   if (service.kind === "unknown") return { tone: "bad", title: "Another service has this name", text: `This panel did not make ${service.path}, so it does not change it.` };
-  if (!service.runs) return { tone: "bad", title: "The program does not run", text: "It normally starts again by itself in a few seconds." };
+  if (!service.runs) return { tone: "bad", title: "The program does not run", text: service.waits ? "After a restart, a Mac starts it only when you log in at the screen." : "It normally starts again by itself in a few seconds." };
   const { state, title, text } = service.now ?? { state: "idle", title: "Starting", text: "The first read is not complete." };
   if (title === "T3 threads") return { tone: "good", title: "The sidebar rows are on", text };
   return { tone: state === "error" ? "bad" : "wait", title, text };

@@ -85,6 +85,7 @@ class Hermes(unittest.TestCase):
             json.dump({"session_id": "previous", "cwd": "/", "ts": before - 0.1}, file)
         self.assertEqual(self.sessions(t1=(pid, ["hermes", "--resume", "now"]), t2=(pid, ["hermes"])), {"t1": ["now"]})
 
+    @unittest.skipUnless(os.path.exists("/proc"), "Linux only. The next test is for macOS")
     def test_the_latest_start_is_never_before_the_real_start(self):
         """Linux gives the start in ticks of 10 ms. A file from the same tick can be from the program before."""
         for _ in range(40):

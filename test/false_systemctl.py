@@ -1,7 +1,7 @@
 """Take the place of `systemctl --user` in a test. It never talks to systemd.
 
 As systemd does, it keeps the unit that `daemon-reload` read, and it starts only that one. The folder
-FALSE_SYSTEMD has its state, the calls, and the real path of each program that it started. Its file
+FALSE_MANAGER has its state, the calls, and the real path of each program that it started. Its file
 `fail` has the verbs that must fail. With the word `then-all`, each later call fails too. With the
 word `once`, no later call fails.
 """
@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-STATE = os.environ["FALSE_SYSTEMD"]
+STATE = os.environ["FALSE_MANAGER"]
 UNITS = os.path.join(os.environ["HOME"], ".config/systemd/user")
 
 
@@ -26,8 +26,13 @@ def text_of(path):
 
 
 def put(path, text):
-    with open(path, "w", encoding="utf-8") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as file:
         file.write(text)
+
+
+def has_ended(pid):
+    """Tell if a process ended. Z means that its parent did not collect it yet."""
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] in ("", "Z")
 
 
 def words_of(text):
@@ -40,12 +45,9 @@ def stop():
     if number:
         try:
             os.kill(int(number), signal.SIGTERM)
-            while True:
-                os.kill(int(number), 0)
-                if text_of(f"/proc/{number}/stat").rpartition(")")[2].split()[0] == "Z":
-                    break
+            while not has_ended(number):
                 time.sleep(0.01)
-        except (ProcessLookupError, AttributeError):
+        except ProcessLookupError:
             pass
         os.unlink(f"{STATE}/pid")
 
@@ -56,7 +58,8 @@ def start(name):
     with open(f"{STATE}/started", "a", encoding="utf-8") as started:
         started.write("".join(os.path.realpath(word) + "\n" for word in command if word.endswith("/sidebar.py")))
     more = [words_of(line)[0].split("=", 1) for line in re.findall("^Environment=(.*)$", unit, re.MULTILINE)]
-    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": os.environ["HOME"], "FALSE_SYSTEMD": STATE, **dict(more)}
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": os.environ["HOME"], "FALSE_MANAGER": STATE,
+           "PYTHONPATH": os.environ.get("PYTHONPATH", ""), **dict(more)}
     with open(f"{STATE}/journal", "a", encoding="utf-8") as journal:
         program = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=journal, stderr=journal, start_new_session=True)
     put(f"{STATE}/pid", str(program.pid))

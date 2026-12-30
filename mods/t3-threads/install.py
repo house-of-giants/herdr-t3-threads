@@ -17,12 +17,13 @@ in one step. The service runs `current/sidebar.py`. Thus it never runs a part of
 The answer is one JSON line. `state` is `ok`, or `failed` with a `title`, a `text` and a `reason`.
 The panel puts the name of the machine in the place of "this machine".
 """
+import contextlib
 import glob
 import hashlib
 import json
 import os
 import re
-import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -33,7 +34,7 @@ import sidebar
 
 FAILED = "Could not change the sidebar rows"
 STARTS = 20  # Seconds for the first read of a new program, which gives an answer or an error in 12. After that, the earlier one comes back.
-LOOK = 8  # Seconds to wait for systemctl during a look. The panel waits 20 for the full look, also on another machine.
+LOOK = 8  # Seconds to wait for systemd or launchd during a look. The panel waits 20 for the full look, also on another machine.
 
 
 class Failed(Exception):
@@ -91,16 +92,16 @@ def is_data(folder):
 
 
 def open_data():
-    """Give the data directories that the programs of this person have open now. Only Linux can tell."""
-    found = set()
-    for path in glob.iglob(f"{reader.PROC}/[0-9]*/fd/*"):
-        try:
-            target = os.readlink(path)
-        except OSError:
-            continue  # The program ended, or it is of another person.
-        if target.endswith("/userdata/statev2.sqlite"):
-            found.add(os.path.dirname(os.path.dirname(target)))
-    return found
+    """Give the data directories that the programs of this person have open now."""
+    paths = []
+    if os.path.exists(reader.PROC):
+        for path in glob.iglob(f"{reader.PROC}/[0-9]*/fd/*"):
+            with contextlib.suppress(OSError):  # The program ended, or it is of another person.
+                paths.append(os.readlink(path))
+    else:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):  # The person can still type the directory.
+            paths = [line[1:] for line in reader.ask("lsof", "-w", "-n", "-P", "-u", str(os.getuid()), "-Fn").splitlines() if line[:1] == "n"]
+    return {os.path.dirname(os.path.dirname(path)) for path in paths if path.endswith("/userdata/statev2.sqlite")}
 
 
 def directories(data):
@@ -120,8 +121,11 @@ def is_earlier(owner):
     return bool(owner and re.fullmatch(r"t[0-9][0-9a-z]*", owner))
 
 
-def service_here(version):
-    """Say what the service is and what its program does now, or give None if there is no service."""
+def service_here(version, answer=0):
+    """Say what the service is and what its program does now, or give None if there is no service.
+
+    `answer` is the number of seconds to wait for systemd or launchd. With 0, do not ask if the service waits for a login.
+    """
     text = service.unit_text()
     if text is None:
         return None
@@ -139,7 +143,8 @@ def service_here(version):
                "text": f"It is in terminal {owner} of Herdr on this machine. Close that terminal. This version then starts by itself."}
     data = options_in(command)["data"]
     return {"kind": "own" if is_own else "other", "path": short(folder), "version": have, **options_in(command),
-            "data": short(data) if data else None, "runs": bool(owner), "now": now, "problem": saved.get("problem"),
+            "data": short(data) if data else None, "runs": bool(owner),
+            "waits": bool(answer) and not owner and service.manager.is_waiting(answer), "now": now, "problem": saved.get("problem"),
             "is_newer": number_of(have) > number_of(version),
             # The second case is an update that ended before the new program started.
             "is_old": is_own and (number_of(have) < number_of(version) or bool(owner) and saved.get("program") != os.path.realpath(folder))}
@@ -150,25 +155,38 @@ def said(error):
     return reader.clean(str(error)).replace("`", "")
 
 
-def is_left():
-    """Tell if files of a set-up are there that nothing uses. A person can run them in a terminal, without a service."""
+def is_left(answer=0):
+    """Tell if files of a set-up are there that nothing uses. A person can run them in a terminal, without a service.
+
+    On a Mac, a job whose file somebody deleted is such a thing too, also while its program runs. `answer` is the number
+    of seconds to wait for launchd. With 0, do not ask for that job.
+    """
     try:
+        if answer and service.unit_text() is None and service.manager.is_loaded(answer):
+            return True
         return (service.unit_text() is None and not sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock"))
                 and bool(service.installed() or service.parts(os.path.realpath(service.unit_path()))))
-    except OSError:
-        return False  # Nobody can list the folder.
+    except (OSError, SystemExit):
+        return False  # Nobody can list the folder, or launchd gives no answer.
+
+
+def stop_left():
+    """End a job that launchd still has although its file is gone. It starts a program that is not there again and again."""
+    if service.manager.is_loaded():
+        service.manager.stop()
 
 
 def look(given):
+    begin, rest = time.monotonic(), 0
     try:
         service.check(LOOK)
-        systemd = None
+        trouble, rest = None, max(LOOK - (time.monotonic() - begin), 0.1)  # LOOK is the limit for all questions together.
     except SystemExit as error:
-        # Without `systemctl`, the message is about the command line, and the panel has its own text.
-        systemd = said(error) if shutil.which("systemctl") else ""
+        # Without systemd, the message is about the command line, and the panel has its own text.
+        trouble = said(error) if service.manager.is_here() else ""
     # `service_here` changes the environment, so it is last.
-    return {"state": "ok", "has_systemd": systemd is None, "systemd": systemd, "directories": directories(given.get("data")),
-            "is_left": is_left(), "service": service_here(given["program"]["version"])}
+    return {"state": "ok", "manager": service.manager.KIND, "trouble": trouble, "directories": directories(given.get("data")),
+            "is_left": is_left(rest), "service": service_here(given["program"]["version"], rest)}
 
 
 def check_files(program, files):
@@ -275,7 +293,7 @@ def confirm(begin, has_earlier):
     else:
         if status:
             raise Failed("The new program did not start", f"It did not read T3 Code in {STARTS} seconds, so this machine is as it was before.", said(status))
-    raise Failed("The new program did not start", "It ended or gave no answer, so this machine is as it was before.", f"journalctl --user -u {service.NAME} shows why.")
+    raise Failed("The new program did not start", "It ended or gave no answer, so this machine is as it was before.", said(service.manager.reason()))
 
 
 def change(given, files):
@@ -291,6 +309,8 @@ def change(given, files):
         return  # The panel saw no service, but another window was faster. Its options must stay.
     if given["do"] == "update" and not here["is_old"]:
         return  # Another window was faster.
+    if not here and service.manager.is_loaded():
+        raise Failed("The program runs without its service", "The file of its service is gone. Click Delete them below. Then turn the rows on again.", short(service.unit_path()))
     if not here and sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock")):
         raise Failed("The program already runs", "Somebody started it in a terminal. End it there with Ctrl+C. Then turn the rows on here.", "")
     if here and here["kind"] == "other" and here["is_newer"]:
@@ -299,8 +319,8 @@ def change(given, files):
         raise Failed("T3 Code not found", f"There is no T3 Code data in {reader.clean(given['data'])}.", "")
     has_files = given["do"] == "change" or bool(here and here["kind"] == "own" and here["is_newer"]) or is_there(given["program"], files)
     words = with_options(command[3:] if command else [], given)
-    new = [sys.executable, os.path.join(current(), "sidebar.py"), "run", *words]
-    unit = service.with_command(text, new) if text is not None else service.unit(new, os.environ)
+    new = [service.manager.python(), os.path.join(current(), "sidebar.py"), "run", *words]
+    unit = service.manager.with_command(text, new) if text is not None else service.unit(new, os.environ)
     if has_files and unit == text and here["runs"] and not here["is_old"]:
         return
     for path in (os.path.join(os.path.dirname(current()), name) for name in service.LINKS):
@@ -331,7 +351,9 @@ def do(given, files):
         return look(given)
     if given["do"] == "clear":
         with service.alone():
-            if is_left():  # Another window can have installed the program in the meantime.
+            if service.unit_text() is None:  # Another window can have installed the program in the meantime.
+                stop_left()  # After an error here, the program can still run, so its files must stay.
+            if is_left():
                 service.delete(service.parts(os.path.realpath(service.unit_path())) + service.installed())
         return look(given)
     service.check()
@@ -346,7 +368,7 @@ def main(given, sources):
     except Failed as error:
         answer = dict(zip(("state", "title", "text", "reason"), ("failed", *error.args)))
     except SystemExit as error:
-        answer = {"state": "failed", "title": FAILED, "text": "systemd on this machine gave an error.", "reason": said(error)}
+        answer = {"state": "failed", "title": FAILED, "text": f"{service.manager.KIND} on this machine gave an error.", "reason": said(error)}
     except PermissionError as error:
         answer = {"state": "failed", "title": "No permission to write", "text": "Your user cannot write this file or folder on this machine. Change its permissions, then try again.",
                   "reason": reader.clean(short(str(error.filename or error)))}

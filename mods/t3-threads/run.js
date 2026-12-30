@@ -17,13 +17,26 @@ for name, source in given["sources"]:
 export const READ = `${LOAD}sys.exit(module.main(json.dumps(given["input"])))`;
 const SET_UP = `${LOAD}sys.exit(module.main(given["input"], given["sources"]))`;
 
+// Start Python with the arguments of this script. On a Mac without the developer tools, /usr/bin/python3 opens a window
+// that asks to install them, and the panel looks often. Thus never start that one. `xcode-select -p` only prints a path.
+const PYTHON = String.raw`if [ "$(uname)" = Darwin ]; then
+  tools=$(xcode-select -p 2>/dev/null)
+  IFS=:
+  for folder in $PATH /opt/homebrew/bin /usr/local/bin $tools/usr/bin; do
+    [ ! -x "$folder/python3" ] || [ "$folder/python3" -ef /usr/bin/python3 ] || exec "$folder/python3" "$@"
+  done
+  echo "This Mac has no Python 3." >&2
+  exit 127
+fi
+exec python3 "$@"`;
+
 /** Run a program with these files, and give what it printed. The sources go there as an argument, so the machine
  *  needs no copy. `-I` keeps the folders of that machine out of the program. */
 export async function python(program, names, input, machine, timeout) {
   const sources = await Promise.all(names.map(async name => [name, await file(name)]));
   const missing = sources.find(([, source]) => source === null);
   if (missing) throw { stderr: `The mod has no file ${missing[0]}. Copy its full folder again.` };
-  const result = await exec("python3", ["-I", "-c", program, ...partsOf({ sources, input })], { on: machine, timeout })
+  const result = await exec("sh", ["-c", PYTHON, "sh", "-I", "-c", program, ...partsOf({ sources, input })], { on: machine, timeout })
     .catch(error => { throw { error: String(error?.message ?? error) }; });
   if (result.code !== 0) throw result;
   return result.stdout;
