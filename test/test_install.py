@@ -849,7 +849,8 @@ class UpdateRules(InstallTest):
                 self.assertEqual((answer["state"], "Waiting for old rows" in answer["reason"]), ("failed", limit < seconds), answer)
                 self.assertInCharge(before)
                 self.core.slow = 0
-                self.until("T3 threads", lambda: self.do("look")["service"]["now"]["title"])
+                # The program that worked starts again. It has no status before it has its lock.
+                self.until("T3 threads", lambda: (self.do("look")["service"]["now"] or {}).get("title"))
 
     def test_an_earlier_version_in_a_tab_does_not_end_the_wait_for_the_first_read(self):
         self.install()
