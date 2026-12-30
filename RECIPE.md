@@ -86,7 +86,7 @@ In the set-up:
 - Nothing installs before a click, and `herdr-app check` starts no program.
 - The panel asks each machine that Herdr has. If exactly one has T3 Code, it takes that one. If a machine does not answer, it asks again the next time. It never chooses between two machines or two directories.
 - A click on **Turn on** puts the files in a new folder on the machine with T3 Code, changes one link to it, and starts the service. A second click, or a click in another window, waits and then finds nothing to do.
-- If a step fails, the unit file and the link go back to what they were, and the earlier program continues. A new program that ends before its first read, or has no read in 20 seconds, is such a failure too. A wait for Herdr is not a read, but a program that still waits for Herdr after 20 seconds stays. The panel shows the first error.
+- If a step fails, the unit file and the link go back to what they were, and the earlier program continues. A new program that ends before its first read, or has no read in 20 seconds, is such a failure too. A wait for Herdr is not a read. Only the first program on a machine can stay while it waits for Herdr, because there is nothing to go back to. The panel shows the first error.
 - When the panel opens and the installed program is older than the mod, it replaces the files and starts the program again, one time. A newer program stays.
 - A service from another folder shows its options. It changes only after a click. Then only the path of the program in the unit file changes.
 - **Remove…** asks one time. Then the service, its unit file and the files of the program are gone. The records of the threads stay, and so do all files that the panel did not make, for example a clone in the same folder.
@@ -125,7 +125,7 @@ The panel runs `exec("python3", ["-I", "-c", loader, input], { on: machine })`. 
 
 For the set-up, the input also has `install.py` and all files that it installs, about 130 KB. They go to `~/.local/share/herdr-t3-threads/<version>-<random>/`. The link `current` in the same folder names the one in use, and the unit file has the path of that link. A lock (`flock`) lets only one set-up run at a time.
 
-Each of these folders has a file `.installed` with the name of the folder in it. It is the first file that comes and the last one that goes. Only a folder with this file, or an empty one with such a name, is a folder of the panel. A link is one of the panel only if its folder is. During a step, `current.old` names the earlier version, and `<unit file>.saved-by-t3-threads` is the copy of the unit file.
+Each of these folders has a file `.installed` with the name of the folder in it. It is the first file that comes and the last one that goes. Only a folder with this file, or an empty one with such a name, is a folder of the panel. A link is one of the panel only if its folder has this file. During a step, `current.old` names the earlier version, and `<unit file>.saved-by-t3-threads` is the copy of the unit file.
 
 The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads/<thread id>.json`, with a terminal or with an agent session. If there is no record, it comes from a file with the same form in the folder `found`, which `finder.py` writes. A terminal matches only if it has the start time that is in the record. A session matches only if exactly one terminal has it. If the terminal is a helper, its `parent` leads to the agent that Herdr lists.
 

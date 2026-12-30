@@ -51,11 +51,11 @@ The line at the bottom says if the sidebar rows are on. Click it to see what the
 
 To update, give your agent the install line again, or copy the folder again. The next time the panel opens, it updates the background program too. Your options stay. If the new program does not start, the earlier one runs again, and the panel says why. An older mod never replaces a newer program.
 
-An update waits up to 20 seconds for the first read of the new program. The rows are away during that time. If Herdr gives the new program no answer for that long, the new program stays.
+An update waits up to 20 seconds for the first read of the new program, and the rows are away during that time. A change of your options does the same. If Herdr is too slow for that, the earlier program and options come back, and you can try again.
 
 If you ran the program from a clone before, open the panel, click the line at the bottom, and click **Use the copy of this mod**. It keeps your options and does not change the clone. You can delete the clone after that, if no other command uses it.
 
-To remove the rows, click the line at the bottom of the panel and then **Remove**. This stops the background program and deletes it, with its service. It deletes only what the panel installed. If a power cut ends a step before it is complete, the panel shows **Delete them** for the files that stay. The small records that say which agent started which thread stay in `~/.local/state/herdr-t3-threads` on that machine. You can delete that folder.
+To remove the rows, click the line at the bottom of the panel and then **Remove**. This stops the background program and deletes it, with its service. It deletes only what the panel installed. If a power cut leaves files without a service, the panel shows **Delete them**. The small records that say which agent started which thread stay in `~/.local/state/herdr-t3-threads` on that machine. You can delete that folder.
 
 To remove the panel too, delete `~/.config/herdr-app/mods/t3-threads` and `~/.config/herdr-app/data/t3-threads` after that. If you added the panel to a layout, first remove its block from the file of that layout.
 
