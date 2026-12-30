@@ -17,7 +17,6 @@ in one step. The service runs `current/sidebar.py`. Thus it never runs a part of
 The answer is one JSON line. `state` is `ok`, or `failed` with a `title`, a `text` and a `reason`.
 The panel puts the name of the machine in the place of "this machine".
 """
-import contextlib
 import glob
 import hashlib
 import json
@@ -33,7 +32,7 @@ import service
 import sidebar
 
 FAILED = "Could not change the sidebar rows"
-STARTS = 15  # Seconds that a new program has to start. After that, the earlier one comes back.
+STARTS = 20  # Seconds for the first read of a new program, which gives an answer or an error in 12. After that, the earlier one comes back.
 
 
 class Failed(Exception):
@@ -150,6 +149,15 @@ def said(error):
     return reader.clean(str(error)).replace("`", "")
 
 
+def is_left():
+    """Tell if files of a set-up are there that nothing uses. A person can run them in a terminal, without a service."""
+    try:
+        return (service.unit_text() is None and not sidebar.owner_of(os.path.join(sidebar.folder_here(), "lock"))
+                and bool(service.installed() or service.parts(os.path.realpath(service.unit_path()))))
+    except OSError:
+        return False  # Nobody can list the folder.
+
+
 def look(given):
     try:
         service.check()
@@ -159,7 +167,7 @@ def look(given):
         systemd = said(error) if shutil.which("systemctl") else ""
     # `service_here` changes the environment, so it is last.
     return {"state": "ok", "has_systemd": systemd is None, "systemd": systemd, "directories": directories(given.get("data")),
-            "is_left": service.unit_text() is None and bool(service.leftovers()), "service": service_here(given["program"]["version"])}
+            "is_left": is_left(), "service": service_here(given["program"]["version"])}
 
 
 def check_files(program, files):
@@ -183,13 +191,15 @@ def is_there(program, files):
 
 
 def point_to(folder):
-    """Let `current` name a folder, in one step. `current.old` keeps the earlier name, because the way back must not need space on the disk."""
-    before = os.readlink(current()) if os.path.islink(current()) else None
-    for ending, target in ((".old", before), (".new", folder)):
-        if os.path.lexists(current() + ending):
-            os.unlink(current() + ending)
-        if target:
-            os.symlink(target, current() + ending)
+    """Let `current` name a folder, in one step. `current.old` keeps the earlier name, because the way back must not need space on the disk.
+
+    If `current.old` is there, something killed an earlier step. Then it names the last program that worked, so it stays.
+    """
+    if os.path.lexists(current()) and not os.path.lexists(current() + ".old"):
+        os.symlink(os.readlink(current()), current() + ".old")
+    if os.path.lexists(current() + ".new"):
+        os.unlink(current() + ".new")
+    os.symlink(folder, current() + ".new")
     os.replace(current() + ".new", current())
 
 
@@ -204,7 +214,7 @@ def put(program, files):
     os.makedirs(root, exist_ok=True)
     folder = tempfile.mkdtemp(prefix=f"{program['version']}-", dir=root)
     try:
-        for name, text in {**files, "program.json": json.dumps(program)}.items():
+        for name, text in {service.MARK: os.path.basename(folder), **files, "program.json": json.dumps(program)}.items():
             with open(os.path.join(folder, name), "w", encoding="utf-8", newline="") as file:
                 file.write(text)
                 file.flush()
@@ -219,7 +229,8 @@ def clear_old():
     """Remove what the service does not use: earlier versions, and all files of an install that failed or did not end."""
     command = service.command_in(service.unit_text() or "")
     is_used = bool(command) and os.path.dirname(command[1]) == current()
-    keep = ("current", os.path.basename(os.path.realpath(current()))) if is_used else ()
+    # The service can also run from the real folder, if the person ran `setup` there.
+    keep = ("current" if is_used else "", os.path.basename(os.path.dirname(os.path.realpath(command[1])))) if command else ()
     for path in service.installed():
         if os.path.basename(path) not in keep:
             service.tried(service.delete, [path])  # What stays goes away the next time.
@@ -228,7 +239,7 @@ def clear_old():
 
 def confirm(begin):
     """Wait for the first read of the new program. If the program does not start, or if it ends, give an error."""
-    session, end, seen = sidebar.folder_here(), time.monotonic() + STARTS, None
+    session, end, seen = sidebar.folder_here(), time.monotonic() + STARTS, False
     while time.monotonic() < end:
         saved, owner = sidebar.saved_status(session), sidebar.owner_of(os.path.join(session, "lock"))
         now = saved.get("now") or {}
@@ -237,11 +248,11 @@ def confirm(begin):
         if is_new and now["title"] == sidebar.CRASHED or seen and not owner:
             break
         if owner and (is_new or is_earlier(owner)):  # The service waits for the end of the first version.
-            seen = seen or time.monotonic()
-            if now.get("title") != "Starting" or time.monotonic() > seen + sidebar.WAIT:
+            seen = True
+            if now.get("title") != "Starting":
                 return
         time.sleep(0.05)
-    raise Failed("The new program did not start", "It ended at once, so this machine is as it was before.", f"journalctl --user -u {service.NAME} shows why.")
+    raise Failed("The new program did not start", "It ended or gave no answer, so this machine is as it was before.", f"journalctl --user -u {service.NAME} shows why.")
 
 
 def change(given, files):
@@ -269,14 +280,20 @@ def change(given, files):
     unit = service.with_command(text, new) if text is not None else service.unit(new, os.environ)
     if has_files and unit == text and here["runs"] and not here["is_old"]:
         return
+    for path in (os.path.join(os.path.dirname(current()), name) for name in service.LINKS):
+        if os.path.lexists(path) and not service.is_ours(path):
+            raise Failed("Another file has this name", "This panel did not make it, so it does not change it. Rename or remove the file first.", short(path))
     begin = time.time()
     try:
         if not has_files:
             check_files(given["program"], files)
             point_to(put(given["program"], files))
-        service.start(unit, undo=(lambda: None) if has_files else point_back, confirm=lambda: confirm(begin))
+        service.start(unit, undo=point_back, confirm=lambda: confirm(begin))
+    except BaseException:
+        service.tried(point_back)  # A step before `start` can fail too.
+        raise
     finally:
-        clear_old()
+        service.tried(clear_old)
 
 
 def do(given, files):
@@ -289,8 +306,8 @@ def do(given, files):
         return look(given)
     if given["do"] == "clear":
         with service.alone():
-            if service.unit_text() is None:  # Another window can have installed the program in the meantime.
-                service.delete(service.leftovers())
+            if is_left():  # Another window can have installed the program in the meantime.
+                service.delete(service.parts(os.path.realpath(service.unit_path())) + service.installed())
         return look(given)
     service.check()
     with service.alone():

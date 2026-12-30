@@ -15,6 +15,8 @@ import reader
 
 PROGRAM = "~/.local/share/herdr-t3-threads"  # install.py puts the program here.
 NAME = "herdr-t3-threads.service"
+LINKS = ("current", "current.new", "current.old")
+MARK = ".installed"  # install.py writes the name of each of its folders in this file of the folder.
 ANSWER = 60  # Seconds to wait for systemctl.
 # What the environment of `setup` can have, and what a service does not have by itself.
 KEPT = ("HC_SESSION", "HC_TERMINAL_SOCKET", "HERMES_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_STATE_HOME")
@@ -157,11 +159,12 @@ def start(text, undo=lambda: None, confirm=lambda: None):
     """
     # The unit file can be a link to a file that the person keeps in another place. The link must stay.
     path, old = os.path.realpath(unit_path()), unit_text()
-    is_restarted = False
+    is_saved = is_restarted = False
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if old is not None:
             write(path + ".old", old)  # The way back must not need space on the disk.
+            is_saved = True  # An earlier copy can be there too, from a set-up that something killed.
         write(path, text)
         systemctl("daemon-reload")
         # systemd can look in another folder, for example because only this shell has XDG_CONFIG_HOME.
@@ -175,7 +178,7 @@ def start(text, undo=lambda: None, confirm=lambda: None):
             if is_restarted:
                 tried(systemctl, "disable", "--now", NAME)
             tried(os.unlink, path)
-        else:
+        elif is_saved:
             tried(os.replace, path + ".old", path)
         tried(systemctl, "daemon-reload")
         if old is not None and is_restarted:
@@ -194,21 +197,34 @@ def setup(command):
 
 
 def installed():
-    """Give the paths in PROGRAM that install.py made. The folder can also have files of the person, for example a clone."""
+    """Give the paths in PROGRAM that install.py made. The folder can also have files of the person, for example a clone.
+
+    A name is not enough. A folder of ours has its name in MARK, so a copy of it is not ours. Before MARK is there, the folder is empty.
+    """
     folder = os.path.expanduser(PROGRAM)
     try:
         paths = [os.path.join(folder, name) for name in os.listdir(folder)]
     except (FileNotFoundError, NotADirectoryError):
         return []
-    links = ("current", "current.new", "current.old")
-    return [path for path in paths if (os.path.basename(path) in links if os.path.islink(path)
-                                       else os.path.isdir(path) and re.fullmatch(r"[0-9.]+-[a-z0-9_]{8}", os.path.basename(path)))]
+    return [path for path in paths if is_ours(path)]
 
 
-def leftovers():
-    """Give the paths that stay after a set-up that something killed, and all that `installed` gives."""
-    path = os.path.realpath(unit_path())
-    return installed() + [each for each in (path + ".new", path + ".old") if os.path.lexists(each)]
+def is_ours(path):
+    name, form = os.path.basename(path), r"[0-9.]+-[a-z0-9_]{8}"
+    if os.path.islink(path):
+        return name in LINKS and bool(re.fullmatch(form, os.readlink(path)))
+    if not os.path.isdir(path) or not re.fullmatch(form, name):
+        return False
+    try:
+        with open(os.path.join(path, MARK), encoding="utf-8") as file:
+            return file.read() == name
+    except FileNotFoundError:
+        return not os.listdir(path)
+
+
+def parts(path):
+    """Give the files beside the unit file that a set-up leaves if something kills it."""
+    return [each for each in (path + ".new", path + ".old", path + ".old.new") if os.path.lexists(each)]
 
 
 def delete(paths):
@@ -227,15 +243,17 @@ def remove():
     A second call removes what a failed first call left. Tell if something was there.
     """
     path = unit_path()
+    file = os.path.realpath(path)  # systemd removes the unit file if it is a link. The parts are beside the target.
     with alone():
-        if not os.path.exists(path) and not leftovers():
+        if not os.path.exists(path) and not installed() and not parts(file):
             return False
         try:
             if os.path.exists(path):
                 systemctl("disable", "--now", NAME)
-                os.unlink(path)
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
                 systemctl("daemon-reload")
         finally:
             if not os.path.exists(path):
-                delete(leftovers())
+                delete(parts(file) + installed())
     return True

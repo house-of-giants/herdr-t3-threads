@@ -1,8 +1,9 @@
 """Take the place of `systemctl --user` in a test. It never talks to systemd.
 
 As systemd does, it keeps the unit that `daemon-reload` read, and it starts only that one. The folder
-FALSE_SYSTEMD has its state, the calls, and a file `fail` with the verbs that must fail. With the
-word `then-all`, each later call fails too. With the word `once`, no later call fails.
+FALSE_SYSTEMD has its state, the calls, and the real path of each program that it started. Its file
+`fail` has the verbs that must fail. With the word `then-all`, each later call fails too. With the
+word `once`, no later call fails.
 """
 import os
 import re
@@ -52,6 +53,8 @@ def stop():
 def start(name):
     unit = text_of(f"{STATE}/{name}")
     command = words_of(re.search("^ExecStart=(.*)$", unit, re.MULTILINE)[1])
+    with open(f"{STATE}/started", "a", encoding="utf-8") as started:
+        started.write("".join(os.path.realpath(word) + "\n" for word in command if word.endswith("/sidebar.py")))
     more = [words_of(line)[0].split("=", 1) for line in re.findall("^Environment=(.*)$", unit, re.MULTILINE)]
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": os.environ["HOME"], "FALSE_SYSTEMD": STATE, **dict(more)}
     with open(f"{STATE}/journal", "a", encoding="utf-8") as journal:
@@ -87,8 +90,11 @@ def main(verb, *rest):
             os.makedirs(os.path.dirname(link), exist_ok=True)
             if not os.path.lexists(link):
                 os.symlink(os.path.join(UNITS, name), link)
-        if verb == "disable" and os.path.lexists(link):
-            os.unlink(link)
+        if verb == "disable":
+            unit = os.path.join(UNITS, name)
+            for each in (link, unit):  # systemd also removes a link that a person made in the place of the unit file.
+                if os.path.islink(each):
+                    os.unlink(each)
         if verb == "restart" or "--now" in rest:
             stop()
         if verb == "restart":

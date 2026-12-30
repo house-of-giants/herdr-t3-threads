@@ -37,6 +37,10 @@ def version(number, **changes):
 # A program that ends at its start, but only as a file. The panel uses the same source. SHORT waits less for it.
 BROKEN = version("9.0.0", reader="\nif '__file__' in globals():\n    raise SystemExit('broken')\n")
 CRASHING = version("9.0.0", threads="\nif '__file__' in globals():\n    read = None\n")  # It ends at its first read.
+# Its first read is slow, and then the program ends. The panel waited only 5 seconds for it before.
+SLOW = version("9.0.0", threads="\nif '__file__' in globals():\n    import time\n    def read(*_, **__):\n        time.sleep(6)\n        raise TypeError('broken')\n")
+# It takes the lock, and ends before it writes a status.
+SILENT = version("9.0.0", reader="\nif '__file__' in globals():\n    import tempfile, time\n    def mkdtemp(**_):\n        time.sleep(0.5)\n        raise SystemExit('broken')\n    tempfile.mkdtemp = mkdtemp\n")
 SHORT = SET_UP.replace("sys.exit(module.main", "module.STARTS = 1; sys.exit(module.main")
 
 
@@ -169,7 +173,7 @@ module.os.symlink = symlink
 sys.exit(module.main""")
 
     def test_a_full_disk_leaves_nothing_and_the_next_click_works(self):
-        for number in (5, len(SOURCES) + 2):  # A file of the program, and the unit file.
+        for number in (5, len(SOURCES) + 3):  # A file of the program, and the unit file.
             with self.subTest(number):
                 answer = self.answer(self.click("install", code=self.full_at(number), data="~/.t3"))
                 self.assertEqual((answer["state"], "No space left on device" in answer["reason"]), ("failed", True))
@@ -190,7 +194,7 @@ sys.exit(module.main""")
         """Without this rule, a disk that is full now hides the first error, and the new options stay."""
         self.install()
         before = self.files()
-        for step, mod, writes in (("change", (PROGRAM, SOURCES), 2), ("update", version("1.9.0", pi="# new\n"), len(SOURCES) + 3)):
+        for step, mod, writes in (("change", (PROGRAM, SOURCES), 2), ("update", version("1.9.0", pi="# new\n"), len(SOURCES) + 4)):
             with self.subTest(step):
                 self.fail_at("restart", "once")
                 answer = self.answer(self.click(step, mod, code=self.full_at(writes + 1, ">="), **{"detect": False} if step == "change" else {}))
@@ -225,11 +229,57 @@ sys.exit(module.main""")
                 self.assertEqual((process.returncode, text_of(self.unit)), (-9, before))
         self.assertEqual((self.do("look")["is_left"], self.do("remove")["is_left"], self.files()), (False, False, {}), "Remove takes the parts too")
 
+    def test_remove_takes_each_part_of_a_step_that_was_killed(self):
+        """The unit file can be a link. Then the parts are beside its target, and `systemctl disable` removes the link itself."""
+        for number, is_link in ((1, False), (2, False), (1, True), (2, True)):
+            with self.subTest(number, is_link=is_link):
+                self.install()
+                folder = os.path.join(self.home, "kept")
+                if is_link:
+                    os.mkdir(folder)
+                    os.rename(self.unit, os.path.join(folder, UNIT))
+                    os.symlink(os.path.join(folder, UNIT), self.unit)
+                with self.click("change", code=self.kill_at(number), detect=False) as process:
+                    process.communicate(timeout=20)
+                answer = self.do("remove")
+                self.assertEqual((process.returncode, answer["state"], self.files(), self.programs()), (-9, "ok", {}, []), answer)
+                if is_link:
+                    self.assertEqual(os.listdir(folder), [UNIT], "only the file of the person")
+                    shutil.rmtree(folder)
+
+    def test_a_full_disk_does_not_bring_an_older_copy_back(self):
+        """A step that was killed can leave its copy of the unit file. The next step must not use that copy."""
+        self.install()
+        killed = SET_UP.replace("sys.exit(module.main", "import os\nmodule.service.systemctl = lambda *words: os.kill(os.getpid(), 9) if words[0] == 'daemon-reload' else None\nsys.exit(module.main")
+        with self.click("change", code=killed, detect=False) as process:
+            process.communicate(timeout=20)
+        self.assertEqual((process.returncode, "--no-detect" in text_of(self.unit)), (-9, True))
+        answer = self.answer(self.click("change", code=self.full_at(1), url="https://t3.example.com"))
+        self.assertEqual((answer["state"], "--no-detect" in text_of(self.unit)), ("failed", True))
+
+    @unittest.skipIf(os.getuid() == 0, "root can read everywhere")
+    def test_a_clean_up_that_fails_does_not_hide_the_result(self):
+        self.install()
+        os.chmod(self.root, 0o111)
+        self.addCleanup(os.chmod, self.root, 0o700)
+        self.assertEqual(self.do("change", detect=False).get("service", {}).get("detect"), False)
+        self.fail_at("restart", "once")
+        self.assertIn("no restart today", self.do("change", detect=True)["reason"])
+
     def test_the_files_of_a_step_that_was_killed_can_go_away_without_an_install(self):
-        with self.click("install", code=self.kill_at(len(SOURCES) + 2), data="~/.t3") as process:
+        with self.click("install", code=self.kill_at(len(SOURCES) + 3), data="~/.t3") as process:
             process.communicate(timeout=20)
         self.assertEqual((process.returncode, os.path.exists(self.unit), self.do("look")["is_left"]), (-9, False, True))
         self.assertEqual((self.do("clear")["is_left"], self.files(), os.path.exists(self.root)), (False, {}, False))
+
+    def test_the_files_of_a_program_that_runs_in_a_terminal_stay(self):
+        """A person can run the installed program without the service."""
+        with self.click("install", code=self.kill_at(len(SOURCES) + 3), data="~/.t3") as process:
+            process.communicate(timeout=20)
+        before = self.files()
+        self.start_program()
+        self.assertRows("a")
+        self.assertEqual((self.do("look")["is_left"], self.do("clear")["state"], self.files()), (False, "ok", before))
 
     def test_a_late_click_does_not_clear_the_files_of_a_new_install(self):
         self.install()
@@ -403,6 +453,43 @@ class Moves(InstallTest):
         assert_mine()
         self.assertEqual(sorted(os.listdir(self.root)), sorted(["mods", *map(os.path.basename, mine)]))
 
+    def test_a_folder_of_the_person_with_a_name_like_ours_stays(self):
+        """The person can also copy a folder that the panel made."""
+        self.install()
+        made = os.path.join(self.root, os.readlink(os.path.join(self.root, "current")))
+        shutil.copytree(made, os.path.join(self.root, "1.1.0-20261230"))
+        os.makedirs(os.path.join(self.root, "1.0.0-original"))
+        with open(os.path.join(self.root, "1.0.0-original", "README"), "w", encoding="utf-8") as file:
+            file.write("mine")
+        os.mkdir(os.path.join(self.root, "1.1.0-abcdefgh"))  # Something killed a step before its first file.
+        self.do("change", detect=False)
+        self.assertEqual(self.do("remove")["state"], "ok")
+        self.assertEqual(sorted(os.listdir(self.root)), ["1.0.0-original", "1.1.0-20261230"])
+
+    def test_a_file_of_the_person_in_the_place_of_a_link_stops_the_install(self):
+        os.makedirs(self.root)
+        for name in ("current", "current.new", "current.old"):
+            path = os.path.join(self.root, name)
+            for make in (lambda: open(path, "w").close(), lambda: os.symlink("/etc", path)):
+                with self.subTest(name):
+                    make()
+                    answer = self.do("install", data="~/.t3")
+                    self.assertEqual((answer["state"], f"~/.local/share/herdr-t3-threads/{name}" in answer.get("reason", "")), ("failed", True))
+                    self.assertEqual((os.listdir(self.root), os.path.exists(self.unit)), ([name], False))
+                    os.unlink(path)
+
+    def test_a_take_over_that_fails_keeps_a_program_that_runs_from_its_real_folder(self):
+        """`python3 sidebar.py setup` in the folder `current` gives the service the real folder and not the link."""
+        self.install()
+        real = os.path.realpath(os.path.join(self.root, "current"))
+        subprocess.run([sys.executable, os.path.join(real, "sidebar.py"), "setup"], env=self.env, capture_output=True, check=True)
+        for number, verb in enumerate(("restart", "list-units")):
+            self.fail_at(verb, "once")
+            self.assertEqual(self.do("install", version(f"1.9.{number}"))["state"], "failed")
+            self.assertEqual((self.programs(), os.path.exists(os.path.join(real, "sidebar.py"))), ([real], True))
+        self.assertEqual(self.answer(self.click("install", BROKEN, code=SHORT))["state"], "failed")
+        self.assertEqual((self.programs(), os.path.exists(os.path.join(real, "sidebar.py"))), ([real], True))
+
     def test_remove_works_if_the_folder_of_the_program_is_a_link(self):
         os.makedirs(os.path.join(self.home, "big-disk"))
         os.makedirs(os.path.dirname(self.root), exist_ok=True)
@@ -483,6 +570,37 @@ class Update(InstallTest):
             self.assertInCharge(before)
             self.assertRows("a")
         self.assertEqual(self.do("look")["service"]["version"], PROGRAM["version"])
+        first, *others = text_of(self.systemd, "started").splitlines()
+        self.assertEqual(others[1::2], [first] * 2, "the link goes back before systemd starts the program again")
+
+    def test_a_slow_first_read_that_fails_is_not_a_good_update(self):
+        self.install()
+        before = self.files()
+        self.assertEqual(self.do("update", SLOW).get("title"), "The new program did not start")
+        self.assertInCharge(before)
+        self.assertRows("a")
+
+    def test_an_update_that_was_killed_does_not_lose_the_program_that_worked(self):
+        self.install()
+        before = self.files()
+        killed = SET_UP.replace("sys.exit(module.main", "import os\nmodule.service.start = lambda *given, **more: os.kill(os.getpid(), 9)\nsys.exit(module.main")
+        for again, code in ((CRASHING, SET_UP), (version("9.1.0", threads="\nif '__file__' in globals():\n    read = None\n"), SET_UP), ((version("9.2.0", pi="# new\n")[0], SOURCES), SET_UP)):
+            with self.subTest(again[0]["version"]):
+                with self.click("update", CRASHING, code=killed) as process:
+                    process.communicate(timeout=20)
+                self.assertEqual((process.returncode, self.answer(self.click("update", again, code=code))["state"]), (-9, "failed"))
+                self.assertInCharge(before)
+                self.assertEqual(len(self.programs()), 1)
+        with self.click("update", CRASHING, code=killed) as process:
+            process.communicate(timeout=20)
+        self.assertEqual((self.do("update", version("9.3.0"))["service"]["version"], len(os.listdir(self.root))), ("9.3.0", 2))
+
+    def test_a_program_that_ends_without_a_status_is_not_the_earlier_one(self):
+        self.install()
+        before = self.files()
+        code = SET_UP.replace("sys.exit(module.main", "module.time.time = lambda: 0; module.STARTS = 2; sys.exit(module.main")
+        self.assertEqual(self.answer(self.click("update", SILENT, code=code))["state"], "failed")
+        self.assertInCharge(before)
 
     def test_a_late_status_of_the_earlier_program_says_nothing_about_the_new_one(self):
         """The earlier program can write its status after the step began, and just before systemd ends it."""

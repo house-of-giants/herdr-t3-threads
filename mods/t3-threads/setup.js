@@ -121,11 +121,11 @@ export class Setup {
     const { about } = this, isNow = () => { this.settle(); return about === this.about; };
     try {
       const answer = await this.ask(this.machine(), this.file?.data ?? this.stored()?.data ?? null);
-      if (!isNow()) return; // The person chose another machine in the meantime.
+      if (!isNow() || this.busy) return; // The person chose another machine in the meantime, or a step now changes what this look saw.
       this.answer = answer;
       this.problem = null;
     } catch (problem) {
-      if (isNow()) this.problem = problem;
+      if (isNow() && !this.busy) this.problem = problem;
     }
   }
 
@@ -374,6 +374,7 @@ export class Setup {
       this.answer.systemd ? this.text(t, this.answer.systemd, { size: 11, color: t.dim }) : null,
       h_flex().flex_none().gap(8).child(this.button(t, "later", "Show the threads here", close, { isMain: true }))
         .child(this.button(t, "look-again", "Look again", cx => this.read(cx, true))),
+      this.failed(t),
       this.options(t, place),
     ];
     return [
@@ -381,15 +382,19 @@ export class Setup {
       this.text(t, `"Turn on" installs a small background program on ${nameOf(machine)}. It starts now and after each login. It reads T3 Code and the session logs of your agents there, and sends nothing to anyone.`, { size: 12.5 }),
       this.failed(t),
       h_flex().flex_none().gap(8)
-        .child(this.button(t, "turn-on", isOff ? "Turning on…" : this.failure ? "Try again" : "Turn on", cx => this.install(cx), { isMain: true, isOff }))
+        .child(this.button(t, "turn-on", this.busy === "install" ? "Turning on…" : this.failure ? "Try again" : "Turn on", cx => this.install(cx), { isMain: true, isOff }))
         .when(!this.page, el => el.child(this.button(t, "later", "Not now", close, { isOff }))),
-      this.answer.is_left && !this.busy ? h_flex().flex_none().gap(10).items_center()
-        .child(div().flex_1().min_w(0).child(this.text(t, `An earlier step did not end, and its files are still on ${nameOf(machine)}.`)))
-        .child(this.link(t, "clear", "Delete them", "Delete the files of the earlier step", cx => this.run("clear", { data: place.data }, cx))) : null,
       v_flex().flex_none()
         .child(this.detection(t, isOn, cx => { if (!this.busy) this.save({ detect: !isOn }); this.update(cx); }))
         .child(this.options(t, place)),
     ];
+  }
+
+  /** Offer to delete the files of a step that something killed. This must not need T3 Code or systemd. */
+  left(t) {
+    return h_flex().flex_none().gap(10).items_center()
+      .child(div().flex_1().min_w(0).child(this.text(t, `An earlier step did not end, and its files are still on ${nameOf(this.machine())}.`)))
+      .child(this.link(t, "clear", "Delete them", "Delete the files of the earlier step", cx => this.run("clear", { data: this.stored()?.data ?? null }, cx), Boolean(this.busy)));
   }
 
   details(t) {
@@ -457,6 +462,7 @@ export class Setup {
       this.choices(t, ask.map(({ path, runs }) => ({ id: `data-${path}`, name: path, about: runs ? "T3 Code uses it now" : "Nothing uses it now", onClick: cx => this.choose({ data: path }, cx) }))),
       this.field === "data" ? this.typing(t, `Directory of T3 Code on ${machine}`, "Use it", cx => { this.field = null; this.update(cx); })
         : h_flex().flex_none().child(this.link(t, "other-data", "Another directory", "Type another directory", cx => this.edit("data", "", cx))),
+      this.failed(t),
       this.otherMachine(t),
     ];
   }
@@ -474,6 +480,7 @@ export class Setup {
       this.field === "data" ? null : h_flex().flex_none().gap(8)
         .child(this.button(t, "look-again", "Look again", cx => { if (typed) this.save({ data: null }); this.read(cx, true); }, { isMain: true }))
         .child(this.button(t, "other-data", "Type the directory", cx => this.edit("data", typed, cx))),
+      this.failed(t),
       this.otherMachine(t),
     ];
   }
@@ -495,6 +502,7 @@ export class Setup {
   /** Draw a screen. The back button is there if the list is behind it. */
   render(t, screen) {
     const parts = { looking: this.looking, machines: this.machineChoice, directories: this.directories, missing: this.missing, problem: this.trouble, offer: this.offer, details: this.details }[screen].call(this, t);
+    if (this.answer?.is_left && ["offer", "missing", "directories"].includes(screen)) parts.push(this.left(t));
     const hasList = Boolean(this.page) && Boolean(this.place());
     return v_flex().id("setup").flex_1().min_h(0).px(16).pb(16).gap(12).overflow_y_scrollbar()
       .when(hasList, el => el.child(h_flex().id("back").h(24).ml(-4).gap(3).flex_none().items_center().text_size(12).text_color(t.muted).cursor_pointer()

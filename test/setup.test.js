@@ -446,7 +446,42 @@ test("the person can delete the files of a step that did not end", async () => {
   answers({ local: machine({ is_left: true }) }, { clear: machine() });
   const panel = await open();
   await click(panel, "clear");
-  assert.deepEqual([changes(), has(panel, "clear"), has(panel, "turn-on")], [[["clear", null, { data: "~/.t3" }]], false, true]);
+  assert.deepEqual([changes(), has(panel, "clear"), has(panel, "turn-on")], [[["clear", null, { data: null }]], false, true]);
+});
+
+test("the files of a step that did not end can go away from each screen without a program", async () => {
+  const two = [{ path: "~/.t3", runs: true }, { path: "~/data/t3", runs: true }];
+  for (const more of [{ directories: [] }, { directories: two }, { has_systemd: false, systemd: "no bus" }]) {
+    reset();
+    herdr.shared["t3-threads"] = { machine: null };
+    answers({ local: machine({ is_left: true, ...more }) }, { clear: { state: "failed", title: "No permission to write", text: "Change it.", reason: "" } });
+    const panel = await open();
+    await click(panel, "clear");
+    assert.deepEqual(changes(), [["clear", null, { data: null }]]);
+    assert.match(said(panel), /No permission to write/);
+  }
+});
+
+test("a look that ends during Remove does not lose the options", async () => {
+  const waits = [];
+  const on = machine({ service: service({ data: "/srv/t3", detect: false }) });
+  answers({ local: on });
+  const panel = await open();
+  await click(panel, "sidebar-rows");
+  herdr.install = () => new Promise(done => waits.push(done));
+  const until = async is => { while (!is()) await new Promise(setImmediate); };
+  panel.read(cx, true);
+  await until(() => waits.length === 1);
+  find(panel.render(), "remove").click({}, cx);
+  find(panel.render(), "remove-yes").click({}, cx);
+  await until(() => waits.length === 2);
+  waits[0](machine()); // The look saw the machine after the end of the service.
+  for (let count = 0; count < 20; count++) await new Promise(setImmediate);
+  herdr.install = () => machine();
+  waits[1](machine());
+  await settled();
+  assert.doesNotMatch(said(panel), /Could not change/);
+  assert.deepEqual(herdr.shared["t3-threads"], { machine: null, data: "/srv/t3", url: null, detect: false, later: false });
 });
 
 test("a directory that the person types next to a service of another person is a choice of the panel", async () => {
