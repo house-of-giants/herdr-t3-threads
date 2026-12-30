@@ -51,7 +51,7 @@ POLL = 5  # Seconds between two reads.
 OLD = 12  # Seconds after which the last good answer is too old to show.
 ANSWER = 3  # Seconds to wait for an answer of herdr-core.
 CRASHED = "The program had an error and ended"
-HELD = "Waiting for old rows", "No answer from Herdr", "An earlier version still runs"  # The first read can still be missing.
+STARTING, WAITING = "Starting", "Waiting for old rows"
 WAIT = 5  # Seconds that `setup` waits for the first read.
 LOOK = 1  # Seconds between two looks of the tab at the status.
 ENDING = 1  # Seconds to wait for the end of a row. herdr-core needs half a second if a program ignores its signal.
@@ -540,6 +540,11 @@ def saved_status(folder):
         return {}
 
 
+def has_read(now):
+    """Tell if a program had a complete read of T3 Code before it gave this status."""
+    return now["state"] != "error" and now["title"] not in (STARTING, WAITING)
+
+
 class Status:
     """What the program does now, and its last problem. The commands `status` and `tab` read it from a file."""
 
@@ -548,7 +553,7 @@ class Status:
         self.starts()
 
     def starts(self):
-        self.show("idle", "Starting", "The first read is not complete.")
+        self.show("idle", STARTING, "The first read is not complete.")
 
     def show(self, state, title, text, hint=""):
         now = {"state": state, "title": title, "text": text, "hint": hint}
@@ -570,7 +575,7 @@ class Status:
 def current(folder):
     """Give the status of the program and its last problem. The file stays after the end of the program, but the lock does not."""
     saved, owner = saved_status(folder), owner_of(os.path.join(folder, "lock"))
-    now = saved.get("now") or {"state": "idle", "title": "Starting", "text": ""}
+    now = saved.get("now") or {"state": "idle", "title": STARTING, "text": ""}
     if owner is None:
         text = f"To start it in the background: {command_of('setup')}"
         if os.path.exists(service.unit_path()):
@@ -582,7 +587,7 @@ def current(folder):
 
 
 def earlier_version(address):
-    return "error", HELD[2], (f"It is in terminal {address}. End it with this command in the same Herdr:"
+    return "error", "An earlier version still runs", (f"It is in terminal {address}. End it with this command in the same Herdr:"
                                                        f" hc kill {address}. A few seconds later, the service starts this version.")
 
 
@@ -613,7 +618,7 @@ def wait_for_old_rows(core, status, lock, folder):
         except (CoreError, OSError) as error:
             problem = failure_of(error)
         else:
-            problem = "idle", HELD[0], "Herdr still has rows of an earlier program."
+            problem = "idle", WAITING, "Herdr still has rows of an earlier program."
             if earlier:
                 problem = earlier_version(earlier)
         is_long = time.monotonic() - start > 2 * ENDING
@@ -625,7 +630,7 @@ def wait_for_old_rows(core, status, lock, folder):
 def failure_of(error):
     """Give the reason why a read failed, as (state of the T3 agent, title, text)."""
     if isinstance(error, (CoreError, ConnectionError)):
-        return "error", HELD[1], f"The threads show again after an answer. The reason: {reader.clean(str(error))}."
+        return "error", "No answer from Herdr", f"The threads show again after an answer. The reason: {reader.clean(str(error))}."
     return "error", "Cannot read T3 Code", f"{type(error).__name__}: {reader.clean(str(error))}"
 
 
@@ -855,7 +860,7 @@ def setup(options, folder):
     while time.monotonic() < end:
         now, _ = current(folder)
         # A program from before this set-up can leave an old status for a moment.
-        if now["title"] not in ("Starting", "The program does not run") and now.get("since", begin) >= begin:
+        if now["title"] not in (STARTING, "The program does not run") and now.get("since", begin) >= begin:
             break
         time.sleep(0.1)
     print(f"The program starts now and after each login. To stop and remove it: {command_of('remove')}\n")

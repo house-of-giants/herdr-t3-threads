@@ -206,8 +206,7 @@ def point_to(folder):
 def has_worked():
     """Tell if the program in `current` had a complete read, as its last status says. The status stays after the end of the program."""
     saved = sidebar.saved_status(sidebar.folder_here())
-    title = (saved.get("now") or {}).get("title", "Starting")
-    return saved.get("program") == os.path.realpath(current()) and title not in ("Starting", sidebar.CRASHED, *sidebar.HELD)
+    return saved.get("program") == os.path.realpath(current()) and sidebar.has_read(saved["now"])
 
 
 def point_back():
@@ -235,12 +234,10 @@ def put(program, files):
 def clear_old():
     """Remove what the service does not use: earlier versions, and all files of an install that failed or did not end."""
     command = service.command_in(service.unit_text() or "")
-    # The service can also run from the real folder, if the person ran `setup` there. And `current` has a second path if the home folder is a link.
-    folders = [os.path.dirname(path) for path in (command[1], os.path.realpath(command[1]))] if command else ()
-    root = os.path.realpath(os.path.dirname(current()))
-    keep = [os.path.basename(folder) for folder in folders if os.path.realpath(os.path.dirname(folder)) == root]  # A clone can have the name `current` too.
+    # The path in the service can also be the real folder, or go through a link of the person. Thus compare where the paths end.
+    used = os.path.realpath(os.path.dirname(command[1])) if command else None
     for path in service.installed():
-        if os.path.basename(path) not in keep:
+        if os.path.realpath(path) != used or os.path.basename(path) in service.LINKS[1:]:
             service.tried(service.delete, [path])  # What stays goes away the next time.
     service.delete([])
 
@@ -248,10 +245,10 @@ def clear_old():
 def confirm(begin, has_earlier):
     """Wait for the first read of the new program. If the program does not start, or if it ends, give an error.
 
-    A program that waits for Herdr has no read. If there is an earlier program, only a read permits to delete it.
+    If there is an earlier program, only a complete read permits to delete it. An error or a wait for Herdr is not a read.
     """
     session, end, seen = sidebar.folder_here(), time.monotonic() + STARTS, False
-    waits = ""
+    status = ""
     while time.monotonic() < end:
         saved, owner = sidebar.saved_status(session), sidebar.owner_of(os.path.join(session, "lock"))
         now = saved.get("now") or {}
@@ -263,13 +260,14 @@ def confirm(begin, has_earlier):
             seen = True
             if is_earlier(owner):
                 now = dict(zip(("state", "title", "text"), sidebar.earlier_version(owner)))
-            waits = f"{now['title']}: {now['text']}" if now["title"] in sidebar.HELD else ""
-            if now["title"] != "Starting" and not (waits and has_earlier):
+            is_starting = now["title"] == sidebar.STARTING
+            if sidebar.has_read(now) or not is_starting and not has_earlier:
                 return
+            status = "" if is_starting else f"{now['title']}: {now['text']}"
         time.sleep(0.05)
     else:
-        if waits:
-            raise Failed("The new program did not start", f"It still waited for Herdr after {STARTS} seconds, so this machine is as it was before.", said(waits))
+        if status:
+            raise Failed("The new program did not start", f"It did not read T3 Code in {STARTS} seconds, so this machine is as it was before.", said(status))
     raise Failed("The new program did not start", "It ended or gave no answer, so this machine is as it was before.", f"journalctl --user -u {service.NAME} shows why.")
 
 

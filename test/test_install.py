@@ -42,6 +42,15 @@ CRASHING = version("9.0.0", threads="\nif '__file__' in globals():\n    read = N
 SLOW = version("9.0.0", threads="\nif '__file__' in globals():\n    import time\n    def read(*_, **__):\n        time.sleep(6)\n        raise TypeError('broken')\n")
 # It takes the lock, and ends before it writes a status.
 SILENT = version("9.0.0", reader="\nif '__file__' in globals():\n    import tempfile, time\n    def mkdtemp(**_):\n        time.sleep(0.5)\n        raise SystemExit('broken')\n    tempfile.mkdtemp = mkdtemp\n")
+# Its status names a failed read after 1 second, and not after 12.
+IMPATIENT = """
+if '__file__' in globals():
+    import sys
+    good = read
+    def read(*given, **more):
+        sys.modules['__main__'].OLD = 1
+        return good(*given, **more)
+"""
 SHORT = SET_UP.replace("sys.exit(module.main", "module.STARTS = 1; sys.exit(module.main")
 
 
@@ -590,6 +599,15 @@ class Moves(InstallTest):
         self.assertEqual(self.do("install", version("1.9.0"))["state"], "failed")
         self.assertEqual((self.programs(), os.path.exists(os.path.join(program, "sidebar.py"))), ([program], True))
 
+    def test_a_take_over_that_fails_keeps_the_link_that_a_link_of_the_person_names(self):
+        self.install()
+        mine = os.path.join(self.home, "mine")
+        os.symlink(os.path.join(self.root, "current"), mine)
+        subprocess.run([sys.executable, os.path.join(mine, "sidebar.py"), "setup"], env=self.env, capture_output=True, check=True)
+        self.fail_at("restart", "once")
+        self.assertEqual(self.do("install", version("1.9.0"))["state"], "failed")
+        self.assertEqual((self.programs(), os.path.exists(os.path.join(mine, "sidebar.py"))), ([mine], True))
+
     def test_remove_works_if_the_folder_of_the_program_is_a_link(self):
         os.makedirs(os.path.join(self.home, "big-disk"))
         os.makedirs(os.path.dirname(self.root), exist_ok=True)
@@ -723,6 +741,31 @@ class Update(InstallTest):
             answer = self.answer(self.click("update", CRASHING, code=SET_UP.replace("sys.exit(module.main", "module.STARTS = 4; sys.exit(module.main")))
         self.assertEqual((answer["state"], "An earlier version still runs" in answer.get("reason", "")), ("failed", True), answer)
         self.assertInCharge(before)
+
+    def test_a_new_program_that_cannot_read_t3_code_gives_way_to_the_one_that_can(self):
+        self.install()
+        before = self.files()
+        for reason, change in (("Cannot read T3 Code: ValueError: broken", "raise ValueError('broken')"),
+                               ("T3 Code version not supported", "return {**good(*given, **more), 'state': 'unsupported', 'reason': 'broken'}")):
+            with self.subTest(reason):
+                mod = version("9.0.0", threads=IMPATIENT.replace("return good(*given, **more)", change))
+                answer = self.answer(self.click("update", mod, code=SET_UP.replace("sys.exit(module.main", "module.STARTS = 3; sys.exit(module.main")))
+                self.assertEqual((answer["state"], reason in answer.get("reason", "")), ("failed", True), answer)
+                self.assertInCharge(before)
+                self.assertRows("a")
+
+    @unittest.skipIf(os.getuid() == 0, "root can read everywhere")
+    def test_a_directory_that_the_program_cannot_read_is_not_kept(self):
+        mod = version(PROGRAM["version"], threads=IMPATIENT)
+        self.assertEqual(self.do("install", mod, data="~/.t3", url=None, detect=True)["state"], "ok")
+        self.assertRows("a")
+        before, other = self.files(), os.path.join(self.home, "other")
+        shutil.copytree(self.t3.data, other)
+        os.chmod(os.path.join(other, "userdata", "statev2.sqlite"), 0)
+        answer = self.answer(self.click("change", mod, data="~/other", code=SET_UP.replace("sys.exit(module.main", "module.STARTS = 3; sys.exit(module.main")))
+        self.assertEqual((answer["state"], "Cannot read T3 Code" in answer.get("reason", "")), ("failed", True), answer)
+        self.assertInCharge(before)
+        self.assertRows("a")
 
     def test_a_first_install_does_not_wait_for_herdr(self):
         """There is no program to go back to, and the panel shows why the new one waits."""
