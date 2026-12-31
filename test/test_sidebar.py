@@ -248,9 +248,12 @@ class Rows(SidebarTest):
         self.assertEqual((self.said("status")[1].splitlines()[1], len(self.rows())), ("20 active threads.", 20))
 
     def test_a_row_works_when_its_files_have_numbers_that_select_does_not_take(self):
-        own, row = self.one_row()
         limits = resource.getrlimit(resource.RLIMIT_NOFILE)
-        resource.setrlimit(resource.RLIMIT_NOFILE, (4096, limits[1]))
+        most = 4096 if limits[1] < 0 else min(4096, limits[1])  # A negative number means that there is no limit.
+        if most < 1026:
+            self.skipTest("this computer does not let a program have the files 1024 and 1025")
+        own, row = self.one_row()
+        resource.setrlimit(resource.RLIMIT_NOFILE, (most, limits[1]))
         self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limits)
         for pipe in (row.pipe, row.keys):
             low, pipe.end = pipe.end, fcntl.fcntl(pipe.end, fcntl.F_DUPFD_CLOEXEC, 1024)
@@ -895,13 +898,14 @@ class Pace(SidebarTest):
         super().setUp()
         self.agent = self.core.agent()
         self.own = sidebar.Sidebar(sidebar.Core(self.core.path), self.home)
+        self.since = {}  # {thread id: time of its last change}
         self.addCleanup(self.own.core.close)
         self.addCleanup(self.own.clear)
 
     def read(self, **statuses):
         """Make one read with these threads. Give the rows that started again or for the first time."""
         self.core.calls.clear()
-        active, terminals = [thread(id=each, title=each, agent=self.agent, status=status) for each, status in statuses.items()], self.own.core.terminals()
+        active, terminals = [thread(id=each, title=each, agent=self.agent, status=status, since=self.since.get(each)) for each, status in statuses.items()], self.own.core.terminals()
         self.own.notice_ends(terminals)
         show = lambda each: f"<{each['title']}>"
         self.own.update(active, active, terminals, show)
@@ -918,6 +922,13 @@ class Pace(SidebarTest):
     def test_one_move_puts_all_rows_in_order(self):
         self.read(a="working", b="working", c="done")
         self.assertEqual([self.read(a="waiting", b="working", c="done") for _ in range(2)], [[], ["a", "c"]])
+
+    def test_a_time_that_changes_between_the_two_reads_of_a_move_counts(self):
+        self.since = {"a": at(9), "b": at(8), "c": at(7)}
+        self.read(a="done", b="done", c="done")
+        self.assertEqual(self.read(a="done", b="done", c="working"), [])
+        self.since["b"] = at(20)
+        self.assertEqual([self.read(a="done", b="done", c="working") for _ in range(2)], [[], ["b", "a"]])
 
     def test_the_rows_of_an_agent_move_again_only_after_the_pause(self):
         self.read(a="working", b="waiting")

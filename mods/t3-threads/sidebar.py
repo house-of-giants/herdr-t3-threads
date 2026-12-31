@@ -558,15 +558,15 @@ class Sidebar:
         for parent in {row.parent for row in self.rows.values()} - set(self.moved):
             rows = {each: row for each, row in self.rows.items() if row.parent == parent}
             late = self.out_of_order(rows, Row.can_move)
+            if late:  # The time of a finished thread moves no row, but a move uses the newest times.
+                for each in rows:
+                    self.places[each] = self.places[each][0], time_in(threads[each], datetime.now(timezone.utc))
+                late = self.out_of_order(rows, Row.can_move)
             if late and late == before.get(parent) and all(rows[each].asked and not rows[each].rest for each in late):
                 self.moved[parent] = now
                 if not self.move([threads[each] for each in late], terminals, show):
                     return
                 continue
-            if late:  # The time of a finished thread moves no row, but a move uses the newest times.
-                for each in rows:
-                    self.places[each] = self.places[each][0], time_in(threads[each], datetime.now(timezone.utc))
-                late = self.out_of_order(rows, Row.can_move)
             self.waiting[parent] = late
             asked = self.out_of_order(rows, lambda row: not (row.is_kept or row.is_open))
             for thread_id, row in rows.items():
