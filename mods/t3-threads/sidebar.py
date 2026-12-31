@@ -12,8 +12,8 @@ usage: sidebar.py setup [--data DIRECTORY] [--url ADDRESS] [--no-detect]
   run     be the program. `setup` makes a service that runs this command
 
 Use it on the machine that has T3 Code. Each active thread gets a row below the agent that started
-it, but not the older finished ones. The program needs no tab. Herdr shows a row only below an agent that has a tab. Thus the other
-threads need a tab with the command `tab`. That tab is the agent "T3 threads".
+it, but not the older finished ones. The program needs no tab. Herdr shows a row only below an agent
+that has a tab. Thus the other threads need a tab with the command `tab`. That tab is the agent "T3 threads".
 
 A row is a small terminal that this program starts in herdr-core. Its program is `cat`, which prints
 what comes through a pipe. This program has the only other end of the pipe. Thus each row ends when
@@ -68,7 +68,7 @@ STATES = {"needs_you": "blocked", "working": "working", "failed": "error"}
 # The place of a status below its agent. The panel has the same order, in model.js.
 FINISHED = 3
 PLACES = {"needs_you": 0, "failed": 0, "working": 1, "waiting": 2, "done": FINISHED, "stopped": FINISHED, "unknown": FINISHED}
-# A finished thread has a row only for this time after its last change, and only the newest ones below each agent.
+# A finished thread has a row only for this time after the end of its last run, and only the newest ones below each agent.
 # All other threads always have a row, because nobody saw a failure or a question that goes away by itself.
 SHOWN_FOR, SHOWN = timedelta(hours=24), 5
 
@@ -274,7 +274,8 @@ class Row:
         self.heard = b""  # The end of the last read of `keys`, because a report can come in two reads.
         self.is_open = False  # True if the person opened the row and did not close it.
         self.size = None  # The size of the terminal. Each program that shows a terminal changes it.
-        self.asks = self.asked = self.answered = False  # The question must go out, it went out, and a window answered.
+        self.asks = self.asked = False  # The question must go out, and it went out.
+        self.answered = False  # True if a window showed the row after the question.
         self.is_kept = False  # True if the row has a pane of its own.
         self.is_live = False  # True after herdr-core has the first state of the row. Before that, its start can fail.
         self.state = self.text = None  # What the row must show.
@@ -311,9 +312,9 @@ class Row:
         was_opened, end = False, 0
         for found in HEARD.finditer(self.heard):
             end = found.end()
-            if found[1] is None:
-                self.answered = True
-            else:
+            # A window can still show a row that lost the focus, for example behind a dialog. Only a new question tells.
+            self.answered = True
+            if found[1]:
                 self.is_open = found[1] == b"I"
                 was_opened = was_opened or self.is_open
                 self.size = None  # The size can change until the row is closed.
@@ -484,7 +485,7 @@ class Sidebar:
         self.places = {each: self.places[each] for each in listed if each in self.places}
         for each, thread in listed.items():
             place = PLACES[thread["status"]]
-            if self.places.get(each, (None,))[0] != place:
+            if self.places.get(each, (None,))[0] != place or each not in self.rows:
                 self.places[each] = place, time_in(thread, datetime.now(timezone.utc))
         listed = {thread["id"]: thread for thread in shown}
         for thread_id, row in list(self.rows.items()):
@@ -517,17 +518,20 @@ class Sidebar:
         place, since = self.places[thread_id]
         return place, -since.timestamp() if place == FINISHED else 0
 
-    def out_of_order(self, rows):
+    def out_of_order(self, rows, can_move):
         """Give the threads whose rows must start again, in the order of these starts. `rows` is {thread id: Row}.
 
         A new start puts a row below all others. Thus the first rows that have the right order stay, and all rows after them move.
+        A row that cannot move stays where it is, and the others move below it if they must.
         """
-        wanted, last = sorted(rows, key=lambda each: (*self.order_of(each), rows[each].number)), 0
-        for index, thread_id in enumerate(wanted):
-            if rows[thread_id].number < last:
-                return wanted[index:]
-            last = rows[thread_id].number
-        return []
+        late, last = [], 0
+        for thread_id in sorted(rows, key=lambda each: (*self.order_of(each), rows[each].number)):
+            row = rows[thread_id]
+            if can_move(row) and (late or row.number < last):
+                late.append(thread_id)
+            else:
+                last = max(last, row.number)
+        return late
 
     def reorder(self, shown, terminals, show):
         """Put the rows below each agent in order.
@@ -535,20 +539,27 @@ class Sidebar:
         Rows move only if two reads one after the other want the same move, and if the last move below that agent
         is PAUSE seconds ago. Thus threads that change often do not make the list jump. Between these two reads, each
         window that shows one of the rows answers a question. A row that the person shows or keeps does not move.
+        No row moves while a row is missing, because herdr-core can refuse the next start too.
         """
         threads, now = {thread["id"]: thread for thread in shown}, time.monotonic()
         self.moved = {parent: moved for parent, moved in self.moved.items() if now - moved < PAUSE}
         before, self.waiting = self.waiting, {}
+        if self.missing:
+            return
         for parent in {row.parent for row in self.rows.values()} - set(self.moved):
             rows = {each: row for each, row in self.rows.items() if row.parent == parent}
-            late = self.out_of_order({each: row for each, row in rows.items() if row.can_move()})
+            late = self.out_of_order(rows, Row.can_move)
             if late and late == before.get(parent) and all(rows[each].asked and not rows[each].rest for each in late):
                 self.moved[parent] = now
                 if not self.move([threads[each] for each in late], terminals, show):
                     return
                 continue
+            if late:  # The time of a finished thread moves no row, but a move uses the newest times.
+                for each in rows:
+                    self.places[each] = self.places[each][0], time_in(threads[each], datetime.now(timezone.utc))
+                late = self.out_of_order(rows, Row.can_move)
             self.waiting[parent] = late
-            asked = self.out_of_order({each: row for each, row in rows.items() if not (row.is_kept or row.is_open)})
+            asked = self.out_of_order(rows, lambda row: not (row.is_kept or row.is_open))
             for thread_id, row in rows.items():
                 row.asked = row.answered = False
                 if thread_id in asked:
@@ -560,7 +571,8 @@ class Sidebar:
             row = self.rows.get(thread["id"])
             if not row:
                 continue  # The person closed it a moment ago.
-            row.hear()
+            if row.hear():
+                row.show_again()
             if not row.can_move():
                 continue  # The person opened it a moment ago.
             self.end(thread["id"])
@@ -570,6 +582,8 @@ class Sidebar:
                 return False  # The next read tries again.
             self.fill(row, thread, terminals, show)
             self.wait_for_starts()
+            if self.missing:
+                return False
         return True
 
     def start(self, thread, terminals):
@@ -629,14 +643,14 @@ def summary_of(active, shown):
     return f"{count} {older} older finished {'one is' if older == 1 else 'ones are'} only in the panel." if older else count
 
 
-def hint_of(active, tab):
-    """Say how many threads have no agent in Herdr, and how to see them if there is no tab."""
-    count = sum(not thread["agent"] for thread in active)
+def hint_of(active, shown, tab):
+    """Say how many threads of the short list have no agent in Herdr, and how to see them if there is no tab."""
+    count = sum(not thread["agent"] for thread in shown)
     if not count:
         return ""
     has, it = ("has", "it") if count == 1 else ("have", "them")
     how = f"The tab for {it} is open." if tab else f"To see {it}, run this in a new tab of Herdr: {command_of('tab')}"
-    return f"{count} of them {has} no agent in Herdr. {how}"
+    return f"{count} of {'them' if len(shown) == len(active) else 'the others'} {has} no agent in Herdr. {how}"
 
 
 class Lock:
@@ -916,7 +930,7 @@ def run(core, sidebar, status, options, folder, lock, finder):
                 sidebar.end(thread_id)
             show_problem()
         else:
-            failure, hint = None, hint_of(active, sidebar.tab)
+            failure, hint = None, hint_of(active, shown, sidebar.tab)
             if not sidebar.missing:
                 full = time.monotonic()
             if not show_problem():
@@ -987,7 +1001,7 @@ def show_tab(folder):
             while True:
                 lock.check()
                 now, _ = current(folder)
-                about = ["", "The threads that have no agent in Herdr show below this tab.",
+                about = ["", "The threads that have no agent in Herdr show below this tab, but not the older finished ones.",
                          "You can close it. The program and all other rows continue."] if "since" in now else []
                 lines = page(f"\x1b[1m{now['title']}\x1b[22m", now["text"], *about)
                 if (now["state"], lines) != (state, shown):

@@ -95,9 +95,9 @@ The name of a row comes from the title of the thread, in small letters with hyph
 
 The list has top-level threads. It hides archived, deleted, settled and snoozed threads, and threads that another T3 Code delegated to this one. A thread that is done, failed or stopped leaves the list after you open it in T3 Code.
 
-The sidebar is shorter than the panel. A thread that is done, stopped or unknown has a row for 24 hours after its last change, and only the 5 newest of them below each agent have one. The panel still shows the older ones, and the line at its bottom tells you how many there are when you click it. A thread that needs you, works, waits or failed always has a row. If an old thread starts again, its row comes back.
+The sidebar is shorter than the panel. A thread that is done, stopped or unknown has a row for 24 hours after the end of its last run, and only the 5 newest of them below each agent have one. The panel still shows the older ones, and the line at its bottom tells you how many there are when you click it. A thread that needs you, works, waits or failed always has a row. If an old thread starts again, its row comes back.
 
-Below each agent, the threads that need you or failed come first. Then come the ones that work, then the ones that wait, and then the finished ones, with the newest first. The panel has the same order. In the sidebar, a row moves only when the status of a thread changes or a new thread comes, and not directly: the change must last for two reads, which takes 5 to 10 seconds, and the rows below one agent move at most one time per minute. A row that you have open or gave its own pane stays where it is and moves after you close it.
+Below each agent, the threads that need you or failed come first. Then come the ones that work, then the ones that wait, and then the finished ones, with the newest first. The panel has the same groups in the same order. In the sidebar, a row moves only when the status of a thread changes or a new thread comes, and not directly: the change must last for two reads, which takes 5 to 10 seconds, and the rows below one agent move at most one time per minute. A row that you have open or gave its own pane stays where it is and moves after you close it.
 
 To hide one row, open it and press Ctrl+C. It stays away until its thread changes, or until the program starts again.
 

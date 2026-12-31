@@ -12,6 +12,7 @@ import termios
 import threading
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 from fake_core import Core
@@ -690,6 +691,14 @@ class ShortList(SidebarTest):
         self.until({"a": ("fix-the-cart", agent, "working"), "b": ("fix-the-cart-2", agent, "working")}, self.rows)
 
 
+class Hint(unittest.TestCase):
+    def test_only_a_thread_that_the_tab_can_show_counts(self):
+        old, other = thread(id="old", since=(NOW - timedelta(days=2)).isoformat()), thread(id="new", since=NOW.isoformat())
+        self.assertEqual(sidebar.hint_of([old], sidebar.short_list([old], NOW), None), "")
+        self.assertRegex(sidebar.hint_of([old, other], sidebar.short_list([old, other], NOW), None), "^1 of the others has no agent in Herdr. To see it, run")
+        self.assertRegex(sidebar.hint_of([other], [other], None), "^1 of them has no agent in Herdr. To see it, run")
+
+
 class Order(SidebarTest):
     """Herdr shows the rows below an agent in the order of herdr-core's list, and that is the order of their starts."""
 
@@ -758,6 +767,25 @@ class Order(SidebarTest):
         self.reads(10)
         self.assertEqual((self.starts(), self.order()), ([], ["d1", "d2"]))
 
+    def test_a_move_uses_the_newest_time_of_each_finished_thread(self):
+        self.begin(("d1", "completed", 9), ("d2", "completed", 8))
+        self.set_run("d2", "completed", 20)
+        self.reads(4)
+        self.t3.thread("d3", ("completed", 0, 10))
+        self.record("d3", self.agent)
+        self.until(True, lambda: "d3" in self.rows())
+        self.reads(12)  # This is longer than PAUSE. The rows also have this order for a moment during a wrong move.
+        self.assertEqual(self.order(), ["d2", "d3", "d1"])
+
+    def test_an_old_thread_that_ends_again_is_the_first_finished_one(self):
+        self.begin(*((f"d{each}", "completed", 20 - each) for each in range(5)))
+        self.t3.thread("old", ("completed", 0, 1))
+        self.record("old", self.agent)
+        self.reads(4)
+        self.assertEqual(self.order(), ["d0", "d1", "d2", "d3", "d4"])
+        self.set_run("old", "completed", 30)
+        self.until(["old", "d0", "d1", "d2", "d3"], self.order)
+
     def test_a_change_below_one_agent_moves_no_row_of_another_agent(self):
         other = self.core.agent()
         self.t3.thread("x1", ("completed", 0, 9))
@@ -776,8 +804,9 @@ class Order(SidebarTest):
         address = self.addresses()["d1"]
         self.set_run("d3", "running")
         self.until(["d1", "d3", "d2"], self.order)
+        self.core.calls.clear()
         self.reads(12)  # This is longer than PAUSE.
-        self.assertEqual((self.addresses()["d1"], self.order()), (address, ["d1", "d3", "d2"]))
+        self.assertEqual((self.addresses()["d1"], self.order(), self.starts()), (address, ["d1", "d3", "d2"], []))
         release()
         self.until(["d3", "d1", "d2"], self.order)
 
@@ -811,6 +840,15 @@ class Order(SidebarTest):
         self.reads()
         self.moves_only_after(lambda: row.facts.update(keep=False, labels={"t3-threads": "d1"}))
 
+    def test_the_other_rows_move_below_a_kept_row_whose_thread_works(self):
+        self.begin_with_three()
+        row = self.row("d3")
+        row.facts.update(keep=True, labels={**row.facts["labels"], "herdr.tab": "x"})
+        self.reads()
+        self.set_run("d3", "running")
+        self.until(["d3", "d1", "d2"], self.order)
+        self.assertIs(self.row("d3"), row)
+
     def test_ctrl_c_closes_a_row_that_moved_and_a_move_closes_no_row(self):
         self.begin(("d1", "completed", 9), ("d2", "completed", 8), ("d3", "completed", 7))
         self.set_run("d3", "running")
@@ -839,9 +877,10 @@ class Pace(SidebarTest):
         self.core.calls.clear()
         active, terminals = [thread(id=each, title=each, agent=self.agent, status=status) for each, status in statuses.items()], self.own.core.terminals()
         self.own.notice_ends(terminals)
-        self.own.update(active, active, terminals, lambda each: each["title"])
-        self.own.add(active, terminals, lambda each: each["title"])
-        self.own.reorder(active, terminals, lambda each: each["title"])
+        show = lambda each: f"<{each['title']}>"
+        self.own.update(active, active, terminals, show)
+        self.own.add(active, terminals, show)
+        self.own.reorder(active, terminals, show)
         return [params["name"] for method, params in self.core.calls if method == "terminal.run"]
 
     def test_a_status_that_changes_at_each_read_moves_no_row(self):
@@ -849,6 +888,10 @@ class Pace(SidebarTest):
         for _ in range(5):
             self.assertEqual(self.read(a="waiting", b="working"), [])
             self.assertEqual(self.read(a="working", b="waiting"), [])
+
+    def test_one_move_puts_all_rows_in_order(self):
+        self.read(a="working", b="working", c="done")
+        self.assertEqual([self.read(a="waiting", b="working", c="done") for _ in range(2)], [[], ["a", "c"]])
 
     def test_the_rows_of_an_agent_move_again_only_after_the_pause(self):
         self.read(a="working", b="waiting")
@@ -862,10 +905,43 @@ class Pace(SidebarTest):
     def test_a_row_that_the_person_opens_directly_before_the_move_stays(self):
         self.read(a="working", b="waiting")
         self.read(a="waiting", b="working")
-        row = self.own.rows["a"]
+        row, printed = self.own.rows["a"], lambda: self.row("a").output.count(b"<a>")
+        self.until(2, printed)  # One time for each status.
         os.write(row.keys.end, b"\x1b[I")  # The program did not hear it yet.
         self.assertEqual(self.read(a="waiting", b="working"), [])
         self.assertIs(self.own.rows["a"], row)
+        self.until(3, printed)  # Herdr has the link only if the row prints it again.
+
+    def test_a_row_that_got_and_lost_the_focus_after_the_question_moves_only_after_a_new_question(self):
+        self.read(a="working", b="waiting")
+        self.read(a="waiting", b="working")
+        row = self.own.rows["a"]
+        os.write(row.keys.end, b"\x1b[I\x1b[O")  # A dialog of Herdr has the focus now, and the window still shows the row.
+        row.hear()
+        self.assertEqual(self.read(a="waiting", b="working"), [])
+        os.write(row.keys.end, b"\x1b_Gi=1;OK\x1b\\")
+        row.hear()
+        self.assertEqual(self.read(a="waiting", b="working"), [])
+        self.assertIs(self.own.rows["a"], row)
+        self.assertEqual([self.read(a="waiting", b="working") for _ in range(2)], [[], ["a"]], "the window does not answer now")
+
+    def test_a_row_that_ends_directly_after_its_move_stops_the_move(self):
+        self.read(a="working", b="working", c="working")
+        self.read(a="working", b="working", c="needs_you")
+        with mock.patch.object(sidebar, "CAT", "false"):
+            self.assertEqual(self.read(a="working", b="working", c="needs_you"), ["a"])
+            self.assertEqual(sorted(self.own.rows), ["b", "c"])
+        self.assertEqual(self.read(a="working", b="working", c="needs_you"), ["a"])
+        self.assertEqual(sorted(self.own.rows), ["a", "b", "c"])
+
+    def test_no_row_moves_while_herdr_refuses_the_row_of_another_thread(self):
+        self.read(a="working", b="working", c="working")
+        self.read(a="working", b="working", c="needs_you")
+        self.core.refused = "spawn_failed"
+        for _ in range(5):
+            self.read(a="working", b="working", c="needs_you")
+            self.own.moved.clear()  # The pause is over.
+        self.assertEqual(sorted(self.own.rows), ["b", "c"])
 
     def test_a_row_that_herdr_refuses_during_a_move_comes_back_at_the_next_read(self):
         self.read(a="working", b="working", c="working")

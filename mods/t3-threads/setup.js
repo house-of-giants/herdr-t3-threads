@@ -394,7 +394,7 @@ export class Setup {
       this.options(t, place),
     ];
     return [
-      this.title(t, "Show T3 Code threads in the sidebar", "Each active thread gets a row below the agent that started it, so you see which one needs you."),
+      this.title(t, "Show T3 Code threads in the sidebar", "Your threads get rows below the agents that started them, so you see which one needs you. Older finished ones are only in this panel."),
       this.text(t, `"Turn on" installs a small background program on ${nameOf(machine)}. It starts now and after each login${manager === "launchd" ? " at the screen" : ""}. It reads T3 Code and the session logs of your agents there, and sends nothing to anyone.`, { size: 12.5 }),
       this.failed(t),
       h_flex().flex_none().gap(8)
