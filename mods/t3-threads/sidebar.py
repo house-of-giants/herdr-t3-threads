@@ -31,6 +31,7 @@ import glob
 import json
 import os
 import re
+import resource
 import select
 import shlex
 import shutil
@@ -87,6 +88,8 @@ HEARD = re.compile(rb"\x1b\[([IO])|\x1b_Gi=1;")  # The row got the focus or lost
 NAME_LENGTH = 32  # The limit of herdr-core.
 LONG = 10000  # The longest title in a preview.
 TRIES = 5  # How many names to try for a row.
+FILES = 4096  # How many files the program can have open. Each row needs two, and the normal limit is 1024 or lower.
+MOST = 1024  # `select` fails for a file with this number or a higher one. With 500 rows, a program can have such files.
 
 
 class CoreError(Exception):
@@ -442,9 +445,15 @@ class Sidebar:
         If the person opens a row, print it again.
         """
         end = time.monotonic() + seconds
+        for row in self.rows.values():
+            if max(row.keys.end, row.pipe.end) >= MOST:
+                if row.hear():
+                    row.show_again()
+                row.send()
         while (left := end - time.monotonic()) > 0:
-            full = {row.pipe.end: row for row in self.rows.values() if row.rest}
-            keys = {row.keys.end: row for row in self.rows.values()}
+            rows = [row for row in self.rows.values() if max(row.keys.end, row.pipe.end) < MOST]
+            full = {row.pipe.end: row for row in rows if row.rest}
+            keys = {row.keys.end: row for row in rows}
             heard, free, _ = select.select(list(keys), list(full), [], left)
             for each in free:
                 full[each].send()
@@ -941,6 +950,9 @@ def run(core, sidebar, status, options, folder, lock, finder):
 def serve(options, folder):
     """Be the program that has the rows."""
     service.manager.begin()
+    files, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if 0 <= files < FILES:  # A negative number means that there is no limit.
+        resource.setrlimit(resource.RLIMIT_NOFILE, (FILES if most < 0 else min(FILES, most), most))
     lock = Lock(os.path.join(folder, "lock"), process_here(),
                 f"The program already runs. To see what it does: {command_of('status')}")
     for name in os.listdir(folder):

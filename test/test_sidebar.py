@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -234,6 +235,31 @@ class Rows(SidebarTest):
         self.start()
         self.until(True, lambda: "a" in self.rows() and "Open in" in self.row("a").page())
         self.assertEqual(self.row("a").page().splitlines()[0], title.strip())
+
+    def test_the_program_can_have_more_rows_than_the_first_limit_of_open_files_allows(self):
+        agent, names = self.core.agent(), [f"t{number}" for number in range(20)]
+        for each in names:
+            self.t3.thread(each, "running")
+            self.record(each, agent)
+        low = "import resource; resource.setrlimit(resource.RLIMIT_NOFILE, (40, resource.getrlimit(resource.RLIMIT_NOFILE)[1])); "
+        self.start_program(code=low + PROGRAM)
+        self.until(sorted(names), lambda: sorted(self.rows()))
+        self.reads()
+        self.assertEqual((self.said("status")[1].splitlines()[1], len(self.rows())), ("20 active threads.", 20))
+
+    def test_a_row_works_when_its_files_have_numbers_that_select_does_not_take(self):
+        own, row = self.one_row()
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (4096, limits[1]))
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limits)
+        for pipe in (row.pipe, row.keys):
+            low, pipe.end = pipe.end, fcntl.fcntl(pipe.end, fcntl.F_DUPFD_CLOEXEC, 1024)
+            os.close(low)
+        row.show("working", "text")
+        os.read(row.pipe.end, 4096)
+        os.write(row.keys.end, b"\x1b[I")
+        own.wait(0.01)
+        self.assertEqual((row.is_open, os.read(row.pipe.end, 4096)), (True, b"text"))
 
     def test_a_long_text_arrives_completely_through_a_small_pipe(self):
         own, row = self.one_row()
