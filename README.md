@@ -251,6 +251,7 @@ If you set `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `HERMES_HOME` or `XDG_STA
 ## Limits
 
 - In an agent, `hc wait --children` also counts the threads below that agent. `all` waits until none of them works, and `any` ends when one of them stops. A row that moves starts again. `any` does not notice that. `all` can end too early, but only if the row that moves is the only child that works at that moment. To wait for one helper, use its name: `hc wait NAME`.
+- If Herdr refuses the new start of a row that moves, that row is away until a later start works, also if its thread works. The program tries again every few seconds, and if the row stays away, its status says that a thread has no row.
 - If you give a row its own pane with **keep**, the pane is yours, but the row still follows its thread. It ends when the thread leaves the sidebar or moves to another agent, and when T3 Code or this program stops. When herdr-core stops, Herdr puts a shell in that pane.
 - One user has one service on a machine, for one Herdr session and one T3 Code.
 - The service is a program of your user. If a machine ends your programs when you log out, the rows come back at the next login there.
