@@ -62,6 +62,11 @@ In the sidebar:
 - The program is a service of systemd, or of launchd on a Mac. It starts after each login, on a Mac only after a login at the screen, and needs no tab. If herdr-core is not there, it waits.
 - A thread of Pi, Claude Code, Codex or Hermes Agent finds its agent without a command. The program reads the session logs of the agents that run now. With `--no-detect`, it reads no log.
 - The program reads T3 Code every 5 seconds. It sends a row only a change.
+- A done, stopped or unknown thread has a row for 24 hours after the end of its last run, and only the 5 newest of them below each agent have one. The threads below the optional tab are one group. The status says how many older ones are only in the panel. All other threads always have a row, because a failure that nobody saw must not go away.
+- The order below an agent: needs you and failed, working, waiting, and then the finished ones with the newest first. Threads with the same place keep the order of their rows.
+- Herdr shows the rows in the order of their starts. Thus a row moves only when it ends and starts again. The first rows that have the right order stay, and only the rows after them start again, one after the other. Each is away for some milliseconds and keeps its name.
+- The rows below an agent move only if the status of a thread changed or a new thread came, and if two reads one after the other want the same move. The next move below that agent comes one minute later or after that. Thus threads that change often do not make the list jump.
+- A row that the person has open or keeps in a pane does not move. The others can move below it. It moves after the person closed it.
 - The optional tab shows what the program does now, without the last problem. Closing it removes only the rows below it.
 - When its agent closes, a thread moves below the optional tab, or has no row if there is no tab. It moves back when the agent resumes in another tab.
 - Ctrl+C in a preview closes the row. The row stays away until the status or the time of its thread changes, or until the thread has a new question.
@@ -76,7 +81,7 @@ In the panel:
 
 - Each open panel reads T3 Code when it starts and then every 5 seconds, only while the window is visible. It draws again only after a change.
 - A click on a thread opens it in T3 Code. A click on a group goes to the agent's pane. A click on the T3 group folds it. The chevron folds each group, and folds stay after a restart.
-- A folded group still shows its threads that need the person. These threads are also first in their group. Then the thread with the newest run comes first.
+- A folded group still shows its threads that need the person. A group has the same order as the rows in the sidebar. Threads with the same place have the newest run first.
 - Hover gives a row the `hover` color and a tooltip with the full title, the project and the status.
 - If a read fails, the last list stays. After 12 seconds, the list gets 70% opacity, and a warning above it gives the reason and the age. At each tick, a thread goes to the T3 group if its agent has another program now, also while the panel waits longer for Python.
 - If the T3 Code server is not running, a warning says that statuses can be out of date.
@@ -140,6 +145,8 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - In a unit file of systemd, `%` and `$` have a meaning. Write `%%` and `$$`.
 - A row shows its name, and never the title of its terminal. A name has 1 to 32 characters of `a-z 0-9 - _ .`, belongs to one live terminal, and cannot look like an address, for example `t3`.
 - herdr-core cannot give a terminal another parent. To move a row, end it and start a new one. The old one keeps its name until herdr-core removed it, which can take more than half a second. Wait for that, or the row gets another name.
+- herdr-core lists its terminals by their number, and a new terminal gets the next number. The app keeps that order, and its sidebar does not sort the rows below an agent. No call and no label changes it.
+- herdr-core does not say if somebody has a terminal open. Focus reports show most of it: `CSI I` after an open and `CSI O` after a close. But a dialog above a preview also gives `CSI O`. Thus print a question about images (the `a=q` of the kitty graphics protocol). Only a window that shows the terminal answers it, also a window on another machine. `hc attach` in a terminal without images does not answer, but it changes the size of the terminal. A row with a pane has the label `herdr.tab`.
 - Ctrl+S stops the output of a terminal, and a program that prints then waits. Turn it off (`-ixon`) in each row, in the tab, and in the program itself if a person runs it in a terminal.
 - A pipe can take a part of a text. Keep the rest and send it later, or the end of a long preview never arrives.
 - After `kill -9`, the old rows need up to a second to end. A new program waits for them, or a thread has two rows. Give each program its own folder for its pipes.
@@ -149,7 +156,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - Herdr drops a link (OSC 8) that a terminal printed before the person opened it. Turn on focus reports (`CSI ? 1004 h`), and print the page again when `CSI I` comes.
 - Herdr finds `https://` addresses in plain text, but not `t3code://`. That one needs OSC 8.
 - Herdr shows `done` only after `working`. Report both, one after the other.
-- `hc wait --children` counts the rows. A report with an `id` does not count, but the sidebar does not show it.
+- `hc wait --children` counts the rows. With `all`, it ends if the only row that works ends and starts again. A report with an `id` does not count, but the sidebar does not show it.
 - A program that starts in the background can get an ignored Ctrl+C. Set its handler yourself.
 - Herdr ends each process that a command from `exec` leaves on a machine. A program that must stay needs systemd or launchd as its parent.
 - Herdr loads a mod again after each file that somebody copies. For a moment, the files can be of two versions. Compare the hashes before you install them.
@@ -193,7 +200,8 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 ## Done when
 
 - `sh test/run.sh` passes, and `herdr-app check` passes for the panel.
-- In the shipped layout, without a mod and without a tab, each active top-level thread that has an agent shows one time below it. With the optional tab, all other threads show below that.
+- In the shipped layout, without a mod and without a tab, each active top-level thread that has an agent shows one time below it, but not the older finished ones. With the optional tab, all other threads show below that, with the same limits.
+- After a finished thread starts again, it is above the finished ones in less than 15 seconds, or about 70 seconds after the last move below that agent. A preview that is open stays open.
 - After a close of the tab, a restart or a crash of herdr-core, and a start before herdr-core, the rows below the agents are there without an action of the person.
 - Pi, Claude Code, Codex and Hermes Agent each start a thread without `record.py`, and it shows below that agent. An agent that only lists the thread does not get it.
 - With `--no-detect`, only threads with a record have an agent, and the folder `found` is gone.
@@ -203,7 +211,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 - After Ctrl+S in the tab or in a preview, all rows still change.
 - After a remove or `kill -9`, no row is left. A second start says that the first one runs.
 - In a clean Herdr with T3 Code on this computer, and also with T3 Code on a connected machine, one click shows the rows, and nobody types a command.
-- After two clicks, or a click in two windows, there is one service, one program and one row for each thread.
+- After two clicks, or a click in two windows, there is one service, one program and no thread with two rows.
 - A service from a clone moves into the mod with its options and its environment, and the clone does not change.
 - After **Remove…**, no job, no file of the service and no file of the program is left, and the records are there.
 - With a wrong directory or a changed table, there are no rows, and the panel says what is wrong.

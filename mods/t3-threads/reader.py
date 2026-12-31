@@ -358,7 +358,7 @@ def document(data, records, now):
             continue
         times = [each for _, each, _ in asked if time_of(each)]
         threads.append({"id": thread_id, "title": clean(title) or "Untitled", "project": clean(project or "") or None,
-                        "status": status, "since": min(times, key=time_of) if times else ended,
+                        "status": status, "since": min(times, key=time_of) if times else ended or created,  # Without a run, the start is the last change.
                         "asked": sorted(each for _, _, each in asked),
                         "created": created, "record": record_of(records, thread_id),
                         "found": record_of(os.path.join(records, FOUND), thread_id)})

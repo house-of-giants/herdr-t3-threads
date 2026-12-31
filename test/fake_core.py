@@ -26,7 +26,8 @@ class Refused(Exception):
 class Terminal:
     def __init__(self, address, argv, env, **facts):
         self.facts = {"address": address, "argv": argv, "created_ms": int(time.time() * 1000), "state": "live",
-                      "name": None, "parent": None, "labels": {}, "no_notify": False, "rm": False, **facts}
+                      "name": None, "parent": None, "labels": {}, "no_notify": False, "rm": False, "keep": False, "cols": 200, "rows": 120, **facts}
+        self.is_shown = False  # True while a Herdr window shows this terminal. Such a window answers a question about images.
         self.output = b""
         self.lock = threading.Lock()  # The reader closes the master while another thread can use it.
         self.master, slave = os.openpty()
@@ -196,6 +197,8 @@ class Core:
             if not data:
                 break
             terminal.output += data
+            if terminal.is_shown and b"\x1b_Gi=1," in data:
+                terminal.type(b"\x1b_Gi=1;OK\x1b\\")
         terminal.program.wait()
         terminal.close()
         time.sleep(self.slow)

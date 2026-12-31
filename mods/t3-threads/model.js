@@ -75,17 +75,22 @@ export function partsOf(value) {
 /** The key of the T3 group. The other groups have a terminal address as their key, for example `t3`. */
 export const OTHERS = "others";
 
-/** Put each thread in one group. The groups have the order of Herdr's agents, and the T3 group is last.
- *  Threads that need the person come first in their group. */
+const FINISHED = 3;
+const PLACES = { needs_you: 0, failed: 0, working: 1, waiting: 2 }; // The sidebar has the same order, in sidebar.py.
+const placeOf = thread => PLACES[thread.status] ?? FINISHED;
+const timeOf = thread => Date.parse(thread.since) || 0;
+
+/** Compare two threads of a group. The newest finished thread is the first finished one. All others with the same place keep their order. */
+const byPlace = (a, b) => placeOf(a) - placeOf(b) || (placeOf(a) === FINISHED ? timeOf(b) - timeOf(a) : 0);
+
+/** Put each thread in one group. The groups have the order of Herdr's agents, and the T3 group is last. */
 export function groupsOf(threads, agents, machine) {
   const groups = new Map(agents.map(agent => [agent.address, { key: agent.address, agent, threads: [] }]));
   const others = { key: OTHERS, agent: null, threads: [] };
   for (const thread of threads) {
     (thread.agent && groups.get(addressOn(machine, thread.agent)) || others).threads.push(thread);
   }
-  return [...groups.values(), others].filter(group => group.threads.length).map(group => ({
-    ...group, threads: [...group.threads.filter(needsYou), ...group.threads.filter(thread => !needsYou(thread))],
-  }));
+  return [...groups.values(), others].filter(group => group.threads.length).map(group => ({ ...group, threads: [...group.threads].sort(byPlace) }));
 }
 
 /** The rows that a group shows. A fold never hides a thread that needs the person. */

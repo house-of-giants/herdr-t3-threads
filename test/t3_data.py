@@ -2,7 +2,9 @@
 import json
 import os
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
+START = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=90)  # A finished thread of yesterday has no row.
 PAYLOAD = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.{}') END"
 SCHEMA = f"""
 PRAGMA journal_mode = WAL;
@@ -35,8 +37,8 @@ CREATE INDEX orchestration_v2_projection_subagents_settled_idx
 
 
 def at(minute):
-    """Give a time in the T3 format. Minute 0 is 10:00 on 1 June 2026."""
-    return f"2026-06-01T{10 + minute // 60:02}:{minute % 60:02}:00.000Z"
+    """Give a time in the T3 format. Minute 0 is 90 minutes before the tests, so its age is 1 h in the next 29 minutes too."""
+    return (START + timedelta(minutes=minute)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 class T3:

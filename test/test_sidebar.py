@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -12,6 +13,7 @@ import termios
 import threading
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 from fake_core import Core
@@ -24,7 +26,7 @@ from record import write  # noqa: E402
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=timezone.utc)
 # The real program, with short times.
-PROGRAM = f"import sys; sys.path.insert(0, {MOD!r}); import sidebar; sidebar.POLL, sidebar.LOOK, sidebar.OLD = 0.05, 0.05, 0.4; sys.exit(sidebar.main())"
+PROGRAM = f"import sys; sys.path.insert(0, {MOD!r}); import sidebar; sidebar.POLL, sidebar.LOOK, sidebar.OLD, sidebar.PAUSE = 0.05, 0.05, 0.4, 0.2; sys.exit(sidebar.main())"
 
 
 def thread(title="Title", project="shop", **more):
@@ -177,6 +179,13 @@ class SidebarTest(ReaderTest):
         self.until(dict.fromkeys(thread_ids, True), lambda: {each: bool(row[2]) for each, row in self.rows().items()})
         self.reads()
 
+    def one_row(self):
+        """Give a Sidebar without herdr-core, with one row that has no terminal."""
+        own = sidebar.Sidebar(None, self.home)
+        row = own.rows["a"] = sidebar.Row(sidebar.Pipe(self.home, 1), sidebar.Pipe(self.home, 2), 1)
+        self.addCleanup(row.close)
+        return own, row
+
     def set_run(self, thread_id, status, minute=30):
         self.t3.con.execute("update orchestration_v2_projection_runs set status = ?, completed_at = ? where thread_id = ?",
                             (status, at(minute), thread_id))
@@ -192,8 +201,8 @@ class Rows(SidebarTest):
                 self.record(thread_id, agent)
         self.t3.request("b")
         tab = self.start()
-        self.until({"a": ("fix-the-cart", first, "working"), "b": ("fix-the-cart-2", first, "blocked"),
-                    "c": ("fix-the-cart-3", second, "error"), "d": ("fix-the-cart-4", tab, "idle")}, self.rows)
+        self.until({"b": ("fix-the-cart", first, "blocked"), "c": ("fix-the-cart-2", second, "error"),
+                    "a": ("fix-the-cart-3", first, "working"), "d": ("fix-the-cart-4", tab, "idle")}, self.rows)
 
     def test_a_row_follows_the_status_and_leaves_with_its_thread(self):
         self.t3.thread("a", "running", title="First title", project="shop")
@@ -216,7 +225,7 @@ class Rows(SidebarTest):
         self.until(True, lambda: "a:1" in self.rows() and "Open in T3 Code" in self.row("a:1").page())
         lines = self.row("a:1").page().splitlines()
         self.assertEqual(lines[0], "Fix the 合計")
-        self.assertRegex("\n".join(lines[2:5]), r"^Status   Failed\nFor      \d+ days\nProject  Storefront$")
+        self.assertRegex("\n".join(lines[2:5]), r"^Status   Failed\nFor      1 h\nProject  Storefront$")
         self.assertIn(b"\x1b]8;;https://t3.example.com/env-1/a%3A1\x1b\\", self.row("a:1").output)
         self.assertNotIn(b"owned", self.row("a:1").output)
 
@@ -227,11 +236,36 @@ class Rows(SidebarTest):
         self.until(True, lambda: "a" in self.rows() and "Open in" in self.row("a").page())
         self.assertEqual(self.row("a").page().splitlines()[0], title.strip())
 
+    def test_the_program_can_have_more_rows_than_the_first_limit_of_open_files_allows(self):
+        agent, names = self.core.agent(), [f"t{number}" for number in range(20)]
+        for each in names:
+            self.t3.thread(each, "running")
+            self.record(each, agent)
+        low = "import resource; resource.setrlimit(resource.RLIMIT_NOFILE, (40, resource.getrlimit(resource.RLIMIT_NOFILE)[1])); "
+        self.start_program(code=low + PROGRAM)
+        self.until(sorted(names), lambda: sorted(self.rows()))
+        self.reads()
+        self.assertEqual((self.said("status")[1].splitlines()[1], len(self.rows())), ("20 active threads.", 20))
+
+    def test_a_row_works_when_its_files_have_numbers_that_select_does_not_take(self):
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        most = 4096 if limits[1] < 0 else min(4096, limits[1])  # A negative number means that there is no limit.
+        if most < 1026:
+            self.skipTest("this computer does not let a program have the files 1024 and 1025")
+        own, row = self.one_row()
+        resource.setrlimit(resource.RLIMIT_NOFILE, (most, limits[1]))
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limits)
+        for pipe in (row.pipe, row.keys):
+            low, pipe.end = pipe.end, fcntl.fcntl(pipe.end, fcntl.F_DUPFD_CLOEXEC, 1024)
+            os.close(low)
+        row.show("working", "text")
+        os.read(row.pipe.end, 4096)
+        os.write(row.keys.end, b"\x1b[I")
+        own.wait(0.01)
+        self.assertEqual((row.is_open, os.read(row.pipe.end, 4096)), (True, b"text"))
+
     def test_a_long_text_arrives_completely_through_a_small_pipe(self):
-        own = sidebar.Sidebar(None, self.home)
-        self.addCleanup(own.focus.close)
-        row = own.rows["a"] = sidebar.Row(sidebar.Pipe(self.home, 1))
-        self.addCleanup(row.pipe.close)
+        own, row = self.one_row()
         room = fcntl.fcntl(row.pipe.end, 1031, 8192) if sys.platform == "linux" else 65536  # 1031 is F_SETPIPE_SZ.
         first, second, last = ("🎉" * room + end for end in ("first", "second", "last"))
         row.show("working", first)
@@ -246,20 +280,16 @@ class Rows(SidebarTest):
         self.assertRaises(BlockingIOError, os.read, row.pipe.end, 1)
 
     def test_a_text_that_waits_for_room_makes_no_busy_loop(self):
-        own = sidebar.Sidebar(None, self.home)
-        self.addCleanup(own.focus.close)
-        row = own.rows["a"] = sidebar.Row(sidebar.Pipe(self.home, 1))
-        self.addCleanup(row.pipe.close)
+        own, row = self.one_row()
         row.show("working", "x" * 200000)  # Nobody reads.
         used = time.process_time()
         own.wait(0.5)
         self.assertLess(time.process_time() - used, 0.1)
 
     def test_keys_that_the_person_holds_in_a_preview_do_not_stop_the_updates(self):
-        own = sidebar.Sidebar(None, self.home)
-        self.addCleanup(own.focus.close)
+        own, row = self.one_row()
         with open("/dev/zero", "rb") as keys:  # There is always one more key to read.
-            os.dup2(keys.fileno(), own.focus.end)
+            os.dup2(keys.fileno(), row.keys.end)
         waiting = threading.Thread(target=own.wait, args=(0.1,), daemon=True)
         waiting.start()
         waiting.join(2)
@@ -278,17 +308,14 @@ class Rows(SidebarTest):
         self.until(2, lambda: self.row("a").output.count(b"t3code://threads/env-1/a"))
 
     def test_a_focus_report_counts_one_time_also_if_it_comes_in_two_reads(self):
-        own = sidebar.Sidebar(None, self.home)
-        self.addCleanup(own.focus.close)
-        row = own.rows["a"] = sidebar.Row(sidebar.Pipe(self.home, 1))
-        self.addCleanup(row.pipe.close)
+        own, row = self.one_row()
         row.show("working", "text")
         os.read(row.pipe.end, 4096)
         for before in range(4092, 4098):  # One read takes 4096 bytes. The report comes before, on and after its end.
             with self.subTest(before):
-                os.write(own.focus.end, b"x" * before + b"\x1b[I")
+                os.write(row.keys.end, b"x" * before + b"\x1b[I")
                 own.wait(0.05)
-                os.write(own.focus.end, b"x")
+                os.write(row.keys.end, b"x")
                 own.wait(0.05)
                 self.assertEqual(os.read(row.pipe.end, 4096), b"text")
 
@@ -615,13 +642,12 @@ class Moves(SidebarTest):
         tab, agent, title = self.core.agent("t3"), self.core.agent(), lambda each: each["title"]
         own = sidebar.Sidebar(sidebar.Core(self.core.path), self.home)
         own.tab = tab
-        self.addCleanup(own.focus.close)
         self.addCleanup(own.core.close)
         self.addCleanup(own.clear)
         below, other = thread("Fix it", id="a", agent=agent), thread("Look at it", id="b")
         terminals = own.core.terminals
         def update(active, terminals):
-            own.update(active, terminals, title)
+            own.update(active, active, terminals, title)
             own.add(active, terminals, title)
 
         update([below, other], terminals())
@@ -631,6 +657,338 @@ class Moves(SidebarTest):
         update([below], terminals())
         update([{**below, "agent": None}], own.core.terminals())
         self.assertEqual({each: row[1] for each, row in self.rows().items()}, {"a": tab})
+
+
+class ShortList(SidebarTest):
+    """Finished threads leave the sidebar after some time, or when there are newer ones. The other threads stay."""
+
+    def shown(self, *threads):
+        return [each["id"] for each in sidebar.short_list([thread(**{"id": str(number), **each}) for number, each in enumerate(threads)], NOW)]
+
+    def ago(self, **time):
+        return (NOW - timedelta(**time)).isoformat()
+
+    def test_a_finished_thread_has_a_row_for_24_hours(self):
+        for status in ("done", "stopped", "unknown"):
+            with self.subTest(status):
+                old, recent = {"status": status, "since": self.ago(hours=24, minutes=1)}, {"status": status, "since": self.ago(hours=23, minutes=59)}
+                self.assertEqual(self.shown(old, recent), ["1"])
+
+    def test_only_the_five_newest_finished_threads_of_each_agent_have_a_row(self):
+        done = lambda agent, *hours: [{"id": f"{agent} {each}", "agent": agent, "status": "done", "since": self.ago(hours=each)} for each in hours]
+        mixed = [{"id": "stopped", "agent": "t1", "status": "stopped", "since": self.ago(minutes=30)}, {"id": "unknown", "agent": "t1", "status": "unknown", "since": self.ago(hours=6)}]
+        self.assertEqual(sorted(self.shown(*done("t1", 7, 1, 5, 2, 4, 3), *mixed, *done("t2", 9, 8), *done(None, 6, 5, 4, 3, 2, 1))),
+                         ["None 1", "None 2", "None 3", "None 4", "None 5", "stopped", "t1 1", "t1 2", "t1 3", "t1 4", "t2 8", "t2 9"])
+
+    def test_a_thread_that_is_not_finished_never_leaves_by_its_age_or_by_the_number(self):
+        for status in ("needs_you", "working", "waiting", "failed"):
+            for since in (self.ago(days=400), None, "no time", (NOW + timedelta(days=400)).isoformat()):
+                with self.subTest(status=status, since=since):
+                    self.assertEqual(len(self.shown(*[{"status": status, "since": since}] * 9)), 9)
+
+    def test_a_finished_thread_with_an_unknown_time_does_not_push_out_a_newer_one(self):
+        done = [{"status": "done", "since": self.ago(hours=each)} for each in range(5)]
+        self.assertEqual(self.shown({"status": "done"}, *done), ["1", "2", "3", "4", "5"])
+        self.assertEqual(self.shown({"status": "done"}, *done[:4]), ["0", "1", "2", "3", "4"])
+        self.assertEqual(self.shown({"status": "done", "since": (NOW + timedelta(days=9)).isoformat()}, *done), ["0", "1", "2", "3", "4"])
+
+    def test_old_threads_have_no_row_but_an_old_failure_has_one_and_the_status_counts_all(self):
+        agent = self.core.agent()
+        for number in range(7):
+            self.t3.thread(f"done {number}", ("completed", 0, number))
+        self.t3.thread("old", ("completed", 0, -1500))
+        self.t3.thread("old failure", ("failed", 0, -3000))
+        self.t3.thread("old work", ("running", -3000, None))
+        for each in ("old", "old failure", "old work", *(f"done {number}" for number in range(7))):
+            self.record(each, agent)
+        self.start_program()
+        self.until(["done 2", "done 3", "done 4", "done 5", "done 6", "old failure", "old work"], lambda: sorted(self.rows()))
+        self.until("10 active threads. 3 older finished ones are only in the panel.", lambda: self.said("status")[1].splitlines()[1])
+
+    def test_an_old_thread_gets_its_row_back_with_its_name_when_it_starts_again(self):
+        agent = self.core.agent()
+        self.t3.thread("a", "running", title="Fix the cart")
+        self.record("a", agent)
+        self.start_program()
+        self.until({"a": ("fix-the-cart", agent, "working")}, self.rows)
+        self.set_run("a", "completed", -1500)
+        self.until({}, self.rows)
+        self.t3.thread("b", "running", title="Fix the cart")
+        self.record("b", agent)
+        self.until({"b": ("fix-the-cart-2", agent, "working")}, self.rows)
+        self.set_run("a", "running")
+        self.until({"a": ("fix-the-cart", agent, "working"), "b": ("fix-the-cart-2", agent, "working")}, self.rows)
+
+
+class Hint(unittest.TestCase):
+    def test_only_a_thread_that_the_tab_can_show_counts(self):
+        old, other = thread(id="old", since=(NOW - timedelta(days=2)).isoformat()), thread(id="new", since=NOW.isoformat())
+        self.assertEqual(sidebar.hint_of([old], sidebar.short_list([old], NOW), None), "")
+        self.assertRegex(sidebar.hint_of([old, other], sidebar.short_list([old, other], NOW), None), "^1 of the others has no agent in Herdr. To see it, run")
+        self.assertRegex(sidebar.hint_of([other], [other], None), "^1 of them has no agent in Herdr. To see it, run")
+
+
+class Order(SidebarTest):
+    """Herdr shows the rows below an agent in the order of herdr-core's list, and that is the order of their starts."""
+
+    def setUp(self):
+        super().setUp()
+        self.agent = self.core.agent()
+
+    def order(self, parent=None):
+        return [each["labels"]["t3-threads"] for each in self.terminals() if "t3-threads" in each["labels"] and each["parent"] == (parent or self.agent)]
+
+    def starts(self):
+        return [params["labels"]["t3-threads"] for method, params in self.core.calls if method == "terminal.run"]
+
+    def addresses(self):
+        return {thread_id: self.row(thread_id).facts["address"] for thread_id in self.rows()}
+
+    def begin(self, *threads, others=()):
+        """Start the program with these threads, as (thread id, status of the run, minute of its end). `others` are there already."""
+        for thread_id, *run in threads:
+            self.t3.thread(thread_id, (run[0], 0, (run[1:] or [0])[0]))
+            self.record(thread_id, self.agent)
+        self.start_program()
+        self.started(*others, *(each[0] for each in threads))
+
+    def test_the_rows_have_the_order_of_what_they_need(self):
+        self.t3.thread("asks", "running")
+        self.t3.request("asks")
+        self.record("asks", self.agent)
+        self.t3.thread("waits", "completed", pullRequests=[{"source": "manual", "watch": {}}])
+        self.record("waits", self.agent)
+        self.begin(("done early", "completed", 1), ("works", "running"), ("stopped late", "cancelled", 9), ("done late", "completed", 5), ("fails", "failed"), others=("asks", "waits"))
+        order = self.order()
+        self.assertEqual((set(order[:2]), order[2:]), ({"asks", "fails"}, ["works", "waits", "stopped late", "done late", "done early"]))
+
+    def test_a_thread_that_starts_again_moves_up_and_only_the_rows_below_it_start_again(self):
+        self.begin(("w", "running"), ("d1", "completed", 9), ("d2", "completed", 8), ("d3", "completed", 7), ("d4", "completed", 6))
+        self.assertEqual(self.order(), ["w", "d1", "d2", "d3", "d4"])
+        before, rows = self.addresses(), self.rows()
+        self.core.calls.clear()
+        self.set_run("d3", "running")
+        self.until(["w", "d3", "d1", "d2", "d4"], self.order)
+        self.reads(8)
+        self.assertEqual(self.starts(), ["d1", "d2", "d4"], "each row that must move starts one time")
+        self.assertEqual({each for each, address in self.addresses().items() if address == before[each]}, {"w", "d3"})
+        self.assertEqual({each: row[0] for each, row in self.rows().items()}, {each: row[0] for each, row in rows.items()}, "the names stay")
+        self.assertEqual(self.rows()["d1"], rows["d1"])
+
+    def test_a_thread_that_ends_is_the_first_finished_one_and_a_question_goes_to_the_top(self):
+        self.begin(("w1", "running"), ("w2", "running"), ("d1", "completed", 9))
+        first, second = self.order()[:2]
+        self.set_run(first, "completed", 10)
+        self.until([second, first, "d1"], self.order)
+        self.t3.request("d1")
+        self.until(["d1", second, first], self.order)
+
+    def test_a_new_thread_that_works_goes_above_the_finished_ones(self):
+        self.begin(("d1", "completed", 9), ("d2", "completed", 8))
+        self.t3.thread("new", "running")
+        self.record("new", self.agent)
+        self.until(["new", "d1", "d2"], self.order)
+
+    def test_only_the_time_of_a_thread_moves_no_row(self):
+        self.begin(("d1", "completed", 9), ("d2", "completed", 8))
+        self.core.calls.clear()
+        self.set_run("d2", "completed", 20)
+        self.reads(10)
+        self.assertEqual((self.starts(), self.order()), ([], ["d1", "d2"]))
+
+    def test_a_move_uses_the_newest_time_of_each_finished_thread(self):
+        self.begin(("d1", "completed", 9), ("d2", "completed", 8))
+        self.set_run("d2", "completed", 20)
+        self.reads(4)
+        self.t3.thread("d3", ("completed", 0, 10))
+        self.record("d3", self.agent)
+        self.until(True, lambda: "d3" in self.rows())
+        self.reads(12)  # This is longer than PAUSE. The rows also have this order for a moment during a wrong move.
+        self.assertEqual(self.order(), ["d2", "d3", "d1"])
+
+    def test_an_old_thread_that_ends_again_is_the_first_finished_one(self):
+        self.begin(*((f"d{each}", "completed", 20 - each) for each in range(5)))
+        self.t3.thread("old", ("completed", 0, 1))
+        self.record("old", self.agent)
+        self.reads(4)
+        self.assertEqual(self.order(), ["d0", "d1", "d2", "d3", "d4"])
+        self.set_run("old", "completed", 30)
+        self.until(["old", "d0", "d1", "d2", "d3"], self.order)
+
+    def test_a_change_below_one_agent_moves_no_row_of_another_agent(self):
+        other = self.core.agent()
+        self.t3.thread("x1", ("completed", 0, 9))
+        self.t3.thread("x2", ("completed", 0, 8))
+        self.record("x1", other)
+        self.record("x2", other)
+        self.begin(("d1", "completed", 9), ("d2", "completed", 8), others=("x1", "x2"))
+        self.core.calls.clear()
+        self.set_run("d2", "running")
+        self.until(["d2", "d1"], self.order)
+        self.reads(4)
+        self.assertEqual((self.starts(), self.order(other)), (["d1"], ["x1", "x2"]))
+
+    def moves_only_after(self, release, *opened):
+        """Let d3 work. d1 is open, so it stays and only d2 moves. After `release`, d1 moves too."""
+        address = self.addresses()["d1"]
+        self.set_run("d3", "running")
+        self.until(["d1", "d3", "d2"], self.order)
+        self.core.calls.clear()
+        self.reads(12)  # This is longer than PAUSE.
+        self.assertEqual((self.addresses()["d1"], self.order(), self.starts()), (address, ["d1", "d3", "d2"], []))
+        release()
+        self.until(["d3", "d1", "d2"], self.order)
+
+    def begin_with_three(self):
+        self.begin(("d1", "completed", 9), ("d2", "completed", 8), ("d3", "completed", 7))
+        return self.row("d1")
+
+    def test_a_row_that_the_person_has_open_moves_after_the_person_closed_it(self):
+        row = self.begin_with_three()
+        row.type(b"\x1b[I")
+        self.reads()
+        self.moves_only_after(lambda: row.type(b"\x1b[O"))
+
+    def test_a_row_that_a_window_shows_without_the_focus_does_not_move(self):
+        row = self.begin_with_three()
+        row.is_shown = True
+        def close():
+            row.is_shown = False
+        self.moves_only_after(close)
+
+    def test_a_row_that_a_simple_terminal_shows_does_not_move(self):
+        """`hc attach` gives no focus report and no answer there, but the row has the size of that terminal."""
+        row = self.begin_with_three()
+        row.facts.update(cols=80, rows=24)
+        self.reads()
+        self.moves_only_after(lambda: row.type(b"\x1b[O"))
+
+    def test_a_row_that_the_person_keeps_in_a_pane_does_not_move(self):
+        row = self.begin_with_three()
+        row.facts.update(keep=True, labels={**row.facts["labels"], "herdr.tab": "x"})
+        self.reads()
+        self.moves_only_after(lambda: row.facts.update(keep=False, labels={"t3-threads": "d1"}))
+
+    def test_the_other_rows_move_below_a_kept_row_whose_thread_works(self):
+        self.begin_with_three()
+        row = self.row("d3")
+        row.facts.update(keep=True, labels={**row.facts["labels"], "herdr.tab": "x"})
+        self.reads()
+        self.set_run("d3", "running")
+        self.until(["d3", "d1", "d2"], self.order)
+        self.assertIs(self.row("d3"), row)
+
+    def test_ctrl_c_closes_a_row_that_moved_and_a_move_closes_no_row(self):
+        self.begin(("d1", "completed", 9), ("d2", "completed", 8), ("d3", "completed", 7))
+        self.set_run("d3", "running")
+        self.until(["d3", "d1", "d2"], self.order)
+        self.started("d1", "d2", "d3")
+        self.row("d1").type(b"\x03")
+        self.until(["d3", "d2"], self.order)
+        self.reads(8)
+        self.assertEqual(self.order(), ["d3", "d2"])
+        self.set_run("d1", "failed")
+        self.until(["d1", "d3", "d2"], self.order)
+
+
+class Pace(SidebarTest):
+    """Make each read by hand, so that the test knows what changed between two reads."""
+
+    def setUp(self):
+        super().setUp()
+        self.agent = self.core.agent()
+        self.own = sidebar.Sidebar(sidebar.Core(self.core.path), self.home)
+        self.since = {}  # {thread id: time of its last change}
+        self.addCleanup(self.own.core.close)
+        self.addCleanup(self.own.clear)
+
+    def read(self, **statuses):
+        """Make one read with these threads. Give the rows that started again or for the first time."""
+        self.core.calls.clear()
+        active, terminals = [thread(id=each, title=each, agent=self.agent, status=status, since=self.since.get(each)) for each, status in statuses.items()], self.own.core.terminals()
+        self.own.notice_ends(terminals)
+        show = lambda each: f"<{each['title']}>"
+        self.own.update(active, active, terminals, show)
+        self.own.add(active, terminals, show)
+        self.own.reorder(active, terminals, show)
+        return [params["name"] for method, params in self.core.calls if method == "terminal.run"]
+
+    def test_a_status_that_changes_at_each_read_moves_no_row(self):
+        self.read(a="working", b="waiting")
+        for _ in range(5):
+            self.assertEqual(self.read(a="waiting", b="working"), [])
+            self.assertEqual(self.read(a="working", b="waiting"), [])
+
+    def test_one_move_puts_all_rows_in_order(self):
+        self.read(a="working", b="working", c="done")
+        self.assertEqual([self.read(a="waiting", b="working", c="done") for _ in range(2)], [[], ["a", "c"]])
+
+    def test_a_time_that_changes_between_the_two_reads_of_a_move_counts(self):
+        self.since = {"a": at(9), "b": at(8), "c": at(7)}
+        self.read(a="done", b="done", c="done")
+        self.assertEqual(self.read(a="done", b="done", c="working"), [])
+        self.since["b"] = at(20)
+        self.assertEqual([self.read(a="done", b="done", c="working") for _ in range(2)], [[], ["b", "a"]])
+
+    def test_the_rows_of_an_agent_move_again_only_after_the_pause(self):
+        self.read(a="working", b="waiting")
+        self.assertEqual([self.read(a="waiting", b="working") for _ in range(3)], [[], ["a"], []])
+        for _ in range(5):
+            self.assertEqual(self.read(a="working", b="waiting"), [])
+        self.own.moved[self.agent] -= sidebar.PAUSE
+        self.assertEqual([self.read(a="working", b="waiting") for _ in range(3)], [[], ["b"], []])
+        self.assertEqual(sidebar.PAUSE, 60)
+
+    def test_a_row_that_the_person_opens_directly_before_the_move_stays(self):
+        self.read(a="working", b="waiting")
+        self.read(a="waiting", b="working")
+        row, printed = self.own.rows["a"], lambda: self.row("a").output.count(b"<a>")
+        self.until(2, printed)  # One time for each status.
+        os.write(row.keys.end, b"\x1b[I")  # The program did not hear it yet.
+        self.assertEqual(self.read(a="waiting", b="working"), [])
+        self.assertIs(self.own.rows["a"], row)
+        self.until(3, printed)  # Herdr has the link only if the row prints it again.
+
+    def test_a_row_that_got_and_lost_the_focus_after_the_question_moves_only_after_a_new_question(self):
+        self.read(a="working", b="waiting")
+        self.read(a="waiting", b="working")
+        row = self.own.rows["a"]
+        os.write(row.keys.end, b"\x1b[I\x1b[O")  # A dialog of Herdr has the focus now, and the window still shows the row.
+        row.hear()
+        self.assertEqual(self.read(a="waiting", b="working"), [])
+        os.write(row.keys.end, b"\x1b_Gi=1;OK\x1b\\")
+        row.hear()
+        self.assertEqual(self.read(a="waiting", b="working"), [])
+        self.assertIs(self.own.rows["a"], row)
+        self.assertEqual([self.read(a="waiting", b="working") for _ in range(2)], [[], ["a"]], "the window does not answer now")
+
+    def test_a_row_that_ends_directly_after_its_move_stops_the_move(self):
+        self.read(a="working", b="working", c="working")
+        self.read(a="working", b="working", c="needs_you")
+        with mock.patch.object(sidebar, "CAT", "false"):
+            self.assertEqual(self.read(a="working", b="working", c="needs_you"), ["a"])
+            self.assertEqual(sorted(self.own.rows), ["b", "c"])
+        self.assertEqual(self.read(a="working", b="working", c="needs_you"), ["a"])
+        self.assertEqual(sorted(self.own.rows), ["a", "b", "c"])
+
+    def test_no_row_moves_while_herdr_refuses_the_row_of_another_thread(self):
+        self.read(a="working", b="working", c="working")
+        self.read(a="working", b="working", c="needs_you")
+        self.core.refused = "spawn_failed"
+        for _ in range(5):
+            self.read(a="working", b="working", c="needs_you")
+            self.own.moved.clear()  # The pause is over.
+        self.assertEqual(sorted(self.own.rows), ["b", "c"])
+
+    def test_a_row_that_herdr_refuses_during_a_move_comes_back_at_the_next_read(self):
+        self.read(a="working", b="working", c="working")
+        self.read(a="waiting", b="waiting", c="working")
+        self.core.refused = "spawn_failed"
+        self.assertEqual(self.read(a="waiting", b="waiting", c="working"), ["a"])
+        self.assertEqual(sorted(self.own.rows), ["b", "c"], "the next row does not move before this one is back")
+        self.assertIn("spawn_failed", self.own.missing)
+        self.core.refused = None
+        self.assertEqual(self.read(a="waiting", b="waiting", c="working"), ["a"])
 
 
 class Ends(SidebarTest):
@@ -695,6 +1053,15 @@ class Ends(SidebarTest):
         self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
         self.until((["a", "b"], ("T3 threads", "idle")), lambda: (sorted(self.rows()), self.title()))
 
+    def test_a_program_that_starts_before_t3_code_waits_for_it(self):
+        self.program.kill()
+        self.program.wait(5)
+        os.unlink(os.path.join(self.t3.state, "server-runtime.json"))
+        self.start_program()
+        self.until(({}, ("T3 Code is not running", "done")), lambda: (self.rows(), self.title()))
+        self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
+        self.until((["a", "b"], ("T3 threads", "idle")), lambda: (sorted(self.rows()), self.title()))
+
     def test_after_a_schema_change_there_are_no_rows_and_the_tab_says_why(self):
         self.t3.con.executescript("alter table orchestration_v2_projection_threads rename column title to name")
         self.until(({}, ("T3 Code version not supported", "error")), lambda: (self.rows(), self.title()))
@@ -726,7 +1093,7 @@ class Ends(SidebarTest):
         shutil.rmtree(folder)
         self.start()
         self.record("a", self.agent)
-        self.until(1, lambda: sum(names != [] for path, _, names in os.walk(folder) if "pipes-" in path))
+        self.until(1, lambda: sum("pipes-" in path for path, _, _ in os.walk(folder)))
         os.kill(old.pid, signal.SIGCONT)
         end = time.monotonic() + 1
         while time.monotonic() < end:  # `rows` fails if a thread has two rows at any time.
