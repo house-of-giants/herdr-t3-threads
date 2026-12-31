@@ -40,11 +40,13 @@ test("after a failed read, a thread stays only with the program that had it", ()
   assert.deepEqual(certain(threads, before, now).map(each => each.agent), ["t1", null, null, null, null]);
 });
 
-test("a thread that needs you is first in its group, and a fold does not hide it", () => {
-  const threads = [thread("a"), thread("b", null, "done"), thread("c", null, "needs_you"), thread("d", null, "failed"), thread("e", null, "needs_you")];
+test("a group has the order of the sidebar, and a fold does not hide a thread that needs you", () => {
+  const done = (id, status, hour) => ({ ...thread(id, null, status), since: hour && `2026-06-01T${hour}:00:00.000Z` });
+  const threads = [done("no time", "unknown", null), done("early", "done", "08"), thread("waits", null, "waiting"), thread("works 1"), done("late", "stopped", "10"),
+    thread("asks 1", null, "needs_you"), done("middle", "done", "09"), thread("fails", null, "failed"), thread("works 2"), thread("asks 2", null, "needs_you")];
   const [group] = groupsOf(threads, [], null);
-  assert.deepEqual(shownThreads(group, false).map(each => each.id), ["c", "e", "a", "b", "d"]);
-  assert.deepEqual(shownThreads(group, true).map(each => each.id), ["c", "e"]);
+  assert.deepEqual(shownThreads(group, false).map(each => each.id), ["asks 1", "fails", "asks 2", "works 1", "works 2", "waits", "late", "middle", "early", "no time"]);
+  assert.deepEqual(shownThreads(group, true).map(each => each.id), ["asks 1", "asks 2"]);
 });
 
 test("an agent has the space and the name that Herdr shows", () => {

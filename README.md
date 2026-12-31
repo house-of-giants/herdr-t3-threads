@@ -95,6 +95,10 @@ The name of a row comes from the title of the thread, in small letters with hyph
 
 The list has top-level threads. It hides archived, deleted, settled and snoozed threads, and threads that another T3 Code delegated to this one. A thread that is done, failed or stopped leaves the list after you open it in T3 Code.
 
+The sidebar is shorter than the panel. A thread that is done, stopped or unknown has a row for 24 hours after its last change, and only the 5 newest of them below each agent have one. The panel still shows the older ones, and the line at its bottom tells you how many there are when you click it. A thread that needs you, works, waits or failed always has a row. If an old thread starts again, its row comes back.
+
+Below each agent, the threads that need you or failed come first. Then come the ones that work, then the ones that wait, and then the finished ones, with the newest first. The panel has the same order. In the sidebar, a row moves only when the status of a thread changes or a new thread comes, and not directly: the change must last for two reads, which takes 5 to 10 seconds, and the rows below one agent move at most one time per minute. A row that you have open or gave its own pane stays where it is and moves after you close it.
+
 To hide one row, open it and press Ctrl+C. It stays away until its thread changes, or until the program starts again.
 
 Herdr shows a row only below an agent that has a tab. A thread without a live agent in Herdr has no row, but it is in the panel.
@@ -208,7 +212,7 @@ This project does not ship the T3 logo, because it belongs to T3 Tools, Inc., an
 
 **Turn on** puts the files of the program in `~/.local/share/herdr-t3-threads` on the machine that has T3 Code, and makes a service of your user. On Linux, this is `~/.config/systemd/user/herdr-t3-threads.service`, and systemd starts it now, after each login, and again if it ends. On a Mac, this is `~/Library/LaunchAgents/herdr-t3-threads.plist`, and launchd starts it [at these times](#on-a-mac). It never uses `sudo`. The service waits for Herdr if Herdr is not there yet, and finds it again after a restart or an update. Nothing that you close in Herdr stops it.
 
-In that folder, each version has a folder of its own with a file `.installed`, and the link `current` names the version in use. The panel deletes only folders that have this file with the name of their folder in it, and empty folders with a name such as `1.2.0-k3x9w2ab`. If a file of yours has the name `current`, `current.new` or `current.old` there, the panel installs nothing and gives you the path. During a step, two files can be beside the file of the service, with `.saved-by-t3-threads` or `.new-by-t3-threads` at the end. Do not use these names for a copy of your own. On a Mac, the errors of the program go to `~/.local/state/herdr-t3-threads/service.log`, and **Remove** deletes that file.
+In that folder, each version has a folder of its own with a file `.installed`, and the link `current` names the version in use. The panel deletes only folders that have this file with the name of their folder in it, and empty folders with a name such as `1.3.0-k3x9w2ab`. If a file of yours has the name `current`, `current.new` or `current.old` there, the panel installs nothing and gives you the path. During a step, two files can be beside the file of the service, with `.saved-by-t3-threads` or `.new-by-t3-threads` at the end. Do not use these names for a copy of your own. On a Mac, the errors of the program go to `~/.local/state/herdr-t3-threads/service.log`, and **Remove** deletes that file.
 
 If the file of the service is there already and somebody else made it, the panel does not change it. On a Mac, [the commands](#the-command-line) do not change it either, and nothing here stops a job with the name `herdr-t3-threads` that comes from another file.
 
@@ -246,8 +250,8 @@ If you set `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `HERMES_HOME` or `XDG_STA
 
 ## Limits
 
-- In an agent, `hc wait --children` also counts the threads below that agent. `all` waits until none of them works, and `any` ends when one of them stops. To wait for one helper, use its name: `hc wait NAME`.
-- If you give a row its own pane with **keep**, the pane is yours, but the row still follows its thread. It ends when the thread leaves the list or moves to another agent, and when T3 Code or this program stops. When herdr-core stops, Herdr puts a shell in that pane.
+- In an agent, `hc wait --children` also counts the threads below that agent. `all` waits until none of them works, and `any` ends when one of them stops. A row that moves starts again. `any` does not notice that. `all` can end too early, but only if the row that moves is the only child that works at that moment. To wait for one helper, use its name: `hc wait NAME`.
+- If you give a row its own pane with **keep**, the pane is yours, but the row still follows its thread. It ends when the thread leaves the sidebar or moves to another agent, and when T3 Code or this program stops. When herdr-core stops, Herdr puts a shell in that pane.
 - One user has one service on a machine, for one Herdr session and one T3 Code.
 - The service is a program of your user. If a machine ends your programs when you log out, the rows come back at the next login there.
 - Tested with Herdr 0.1.21, herdr-core 0.1.14 and 0.1.23, and T3 Code 0.1.15 and 0.1.17, on Linux. [On a Mac](#on-a-mac), less is tested. The detection is tested with Pi 1.12.0, Claude Code 2.1.354, Codex 0.180.0 and Hermes Agent 1.1.2, and with T3 Code 0.1.17, on Linux. It does not work on Windows.

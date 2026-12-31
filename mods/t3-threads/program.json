@@ -1,7 +1,7 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "files": {
-    "reader.py": "a108936e73dd3c93553c83e0ed829c329e1cef6843588d230a258b9a6a2606ad",
+    "reader.py": "db1eff96874e98d27c35c943f8a69c533f6f9cec879fcdc5946966d5beb9ca55",
     "shell.py": "f09f0b2777e79e4bb85a6b9a7336f023c89732a78dc841971cab0af98eab76af",
     "logs.py": "95441282f1b706a0a18cb9bc4ece57c832350b7a2f4c3bb7c3024216d5a30ec1",
     "claude.py": "204cd831274f6866c85dc17990f76fd4058617c97528c69ae8cf54bd92fda180",
@@ -14,7 +14,7 @@
     "systemd.py": "28dbec631872bf68f3d2116b649f471c03ed8b6e9f378eb37faf51894517e3e2",
     "launchd.py": "8516cb47da29a238f68506265f854f9a79883e3b23cac2eec38ff93974b6fc28",
     "service.py": "093294ae00579061f5f85d812829905b12c94160edef8f52fd984f870dc93eaa",
-    "sidebar.py": "40b06d08acb9be0f8d2a42ba399bda9bd7f70f27e13df27e815ffcff333276a4",
+    "sidebar.py": "bd3433757c7eeb274275b05cdb10db65cbffb796571038d93b261aee6a445194",
     "install.py": "33bf6761aa8d49480c262b3b1c72c85e03594fd51d6877bafba509bbb14958cb"
   }
 }

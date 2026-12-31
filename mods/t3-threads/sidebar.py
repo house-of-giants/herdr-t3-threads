@@ -12,7 +12,7 @@ usage: sidebar.py setup [--data DIRECTORY] [--url ADDRESS] [--no-detect]
   run     be the program. `setup` makes a service that runs this command
 
 Use it on the machine that has T3 Code. Each active thread gets a row below the agent that started
-it. The program needs no tab. Herdr shows a row only below an agent that has a tab. Thus the other
+it, but not the older finished ones. The program needs no tab. Herdr shows a row only below an agent that has a tab. Thus the other
 threads need a tab with the command `tab`. That tab is the agent "T3 threads".
 
 A row is a small terminal that this program starts in herdr-core. Its program is `cat`, which prints
@@ -20,7 +20,10 @@ what comes through a pipe. This program has the only other end of the pipe. Thus
 this program ends, also after `kill -9`, and this program never needs to end another terminal.
 
 Herdr does not keep a link that a terminal printed before the person opened it. Thus a second `cat`
-in each row sends the focus reports of the terminal back, and the rows then print their text again.
+in each row sends the focus reports of the terminal back, and the row then prints its text again.
+
+Herdr shows the rows below an agent in the order of their starts, and no call changes that order. Thus a
+row moves only when it ends and starts again. `Sidebar.reorder` has the rules that keep this rare.
 """
 import argparse
 import fcntl
@@ -40,7 +43,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import finder
 import reader
@@ -54,12 +57,20 @@ CRASHED = "The program had an error and ended"
 STARTING, WAITING = "Starting", "Waiting for old rows"
 WAIT = 5  # Seconds that `setup` waits for the first read.
 LOOK = 1  # Seconds between two looks of the tab at the status.
+PAUSE = 60  # Seconds between two moves of rows below the same agent.
 ENDING = 1  # Seconds to wait for the end of a row. herdr-core needs half a second if a program ignores its signal.
 
 WORDS = {"needs_you": "Needs you", "working": "Working", "waiting": "Waiting", "failed": "Failed",
          "done": "Done", "stopped": "Stopped", "unknown": "Unknown"}
 # The states of Herdr for a row. Herdr shows `blocked` and `error` as "Needs you". All other rows are idle.
 STATES = {"needs_you": "blocked", "working": "working", "failed": "error"}
+
+# The place of a status below its agent. The panel has the same order, in model.js.
+FINISHED = 3
+PLACES = {"needs_you": 0, "failed": 0, "working": 1, "waiting": 2, "done": FINISHED, "stopped": FINISHED, "unknown": FINISHED}
+# A finished thread has a row only for this time after its last change, and only the newest ones below each agent.
+# All other threads always have a row, because nobody saw a failure or a question that goes away by itself.
+SHOWN_FOR, SHOWN = timedelta(hours=24), 5
 
 # The shell opens the pipe for both directions first, because that never waits. If this program is gone
 # at that time, `cat` finds the end of the pipe at once.
@@ -68,7 +79,10 @@ ROW = 'exec 4<>"$1" 3<"$1" 4>&- 5<>"$2"; stty -echo -icanon -ixon; "$3" </dev/tt
 CAT = shutil.which("gnucat") or "cat"
 PROGRAM, LABEL = "T3 thread", "t3-threads"  # The name of the program of a row, and the label of its terminal.
 HERE = os.path.dirname(os.path.realpath(__file__)) if "__file__" in globals() else None  # The panel has no file for its source.
-FOCUS_REPORTS, FOCUS = "\x1b[?1004h", b"\x1b[I"
+FOCUS_REPORTS = "\x1b[?1004h"
+# A question about images. herdr-core cannot answer it, but each Herdr window that shows the row does.
+QUESTION = "\x1b_Gi=1,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"
+HEARD = re.compile(rb"\x1b\[([IO])|\x1b_Gi=1;")  # The row got the focus or lost it, or a window answered the question.
 
 NAME_LENGTH = 32  # The limit of herdr-core.
 LONG = 10000  # The longest title in a preview.
@@ -254,8 +268,14 @@ class Pipe:
 class Row:
     """One row that this program started."""
 
-    def __init__(self, pipe):
-        self.pipe = pipe
+    def __init__(self, pipe, keys, number):
+        self.pipe, self.keys = pipe, keys  # `keys` gets what the terminal sends to its program.
+        self.number = number  # A row with a higher number started later. Herdr shows it below the others.
+        self.heard = b""  # The end of the last read of `keys`, because a report can come in two reads.
+        self.is_open = False  # True if the person opened the row and did not close it.
+        self.size = None  # The size of the terminal. Each program that shows a terminal changes it.
+        self.asks = self.asked = self.answered = False  # The question must go out, it went out, and a window answered.
+        self.is_kept = False  # True if the row has a pane of its own.
         self.is_live = False  # True after herdr-core has the first state of the row. Before that, its start can fail.
         self.state = self.text = None  # What the row must show.
         self.sent_state = None
@@ -266,6 +286,48 @@ class Row:
         """Tell if the terminal of the row still has the program of this row. The number is None while herdr-core starts it."""
         own = terminals.get(self.address)
         return bool(own and own["pid"] == self.pid)
+
+    def close(self):
+        """End the programs of the row."""
+        self.pipe.close()
+        self.keys.close()
+
+    def look_at(self, own):
+        """Take the new facts from the terminal of the row."""
+        self.is_live = self.is_live or bool(own["status"])
+        # Herdr gives a pane to a terminal that the person keeps.
+        self.is_kept = bool(own.get("keep") or own["labels"].get("herdr.tab"))
+        size = own.get("cols"), own.get("rows")
+        if self.size not in (None, size):
+            self.is_open = True  # `hc attach` in a simple terminal gives no other sign.
+        self.size = size
+
+    def hear(self):
+        """Read what the terminal sent, without a wait. Tell if the person opened the row."""
+        try:
+            self.heard += os.read(self.keys.end, 4096)
+        except BlockingIOError:
+            return False
+        was_opened, end = False, 0
+        for found in HEARD.finditer(self.heard):
+            end = found.end()
+            if found[1] is None:
+                self.answered = True
+            else:
+                self.is_open = found[1] == b"I"
+                was_opened = was_opened or self.is_open
+                self.size = None  # The size can change until the row is closed.
+        self.heard = self.heard[end:][-8:]  # No part of a report is longer.
+        return was_opened
+
+    def ask(self):
+        """Ask the windows that show the row for an answer. Only a read much later knows that there is none."""
+        self.asks, self.asked, self.answered = True, True, False
+        self.send()
+
+    def can_move(self):
+        """Tell if nobody shows the row, so that it can end and start again."""
+        return not (self.is_kept or self.is_open or self.answered)
 
     def show(self, state, text):
         """Send only a change. Each text that a terminal prints makes work for Herdr."""
@@ -279,10 +341,11 @@ class Row:
 
     def send(self):
         """Write what the pipe takes now. A text that started must end first, because it can stop in a control sequence."""
-        while self.rest or self.is_due:
+        while self.rest or self.is_due or self.asks:
             if not self.rest:
                 change = report(self.state) if self.state != self.sent_state else ""
-                self.rest, self.sent_state, self.is_due = (change + self.text).encode(), self.state, False
+                text = change + (self.text if self.is_due else "") + (QUESTION if self.asks else "")
+                self.rest, self.sent_state, self.is_due, self.asks = text.encode(), self.state, False, False
             try:
                 self.rest = self.rest[os.write(self.pipe.end, self.rest):]
             except BlockingIOError:
@@ -294,20 +357,41 @@ def version_of(thread):
     return thread["status"], thread["since"], thread["asked"]
 
 
+def time_in(thread, now):
+    """Give the time of the last change of a thread. A time after now counts as now, and an unknown time is the oldest one."""
+    moment = reader.time_of(thread["since"])
+    return min(moment, now) if moment else datetime.min.replace(tzinfo=timezone.utc)
+
+
+def short_list(active, now):
+    """Give the threads that have a row: all that are not finished, and the newest finished ones of each agent.
+
+    The threads without an agent are one group. An unknown time does not hide a thread.
+    """
+    finished = {}
+    for thread in active:
+        if PLACES[thread["status"]] == FINISHED and (not reader.time_of(thread["since"]) or now - time_in(thread, now) <= SHOWN_FOR):
+            finished.setdefault(thread["agent"], []).append(thread)
+    newest = {thread["id"] for group in finished.values()
+              for thread in sorted(group, key=lambda each: time_in(each, now), reverse=True)[:SHOWN]}
+    return [thread for thread in active if PLACES[thread["status"]] != FINISHED or thread["id"] in newest]
+
+
 class Sidebar:
-    """Keep one row for each active thread."""
+    """Keep one row for each thread of the short list."""
 
     def __init__(self, core, folder):
         self.core, self.folder = core, folder
         self.tab = None  # The address of the tab for the threads without an agent, if it is open.
-        self.focus = Pipe(folder, 0)  # All rows write their focus reports here.
-        self.keys = b""  # The end of the last read, because a report can come in two reads.
         self.rows = {}  # {thread id: Row}
         self.names = {}  # {thread id: name}. A name stays the same while the thread is active.
         self.closed = {}  # {thread id: version}. The rows that the person closed.
         self.ending = {}  # {thread id: Row}. These rows have no pipe, but herdr-core can still have them.
         self.missing = None  # The reason why a thread has no row after the last update.
         self.started = 0
+        self.places = {}  # {thread id: (place of its status, time)}. The time is the one of the change to this place.
+        self.waiting = {}  # {address of an agent: thread ids}. These rows must move if the next read says the same.
+        self.moved = {}  # {address of an agent: time of the last move below it}
 
     def notice_ends(self, terminals):
         """Forget the rows that ended. If the agent of a row still runs, the person closed the row.
@@ -317,18 +401,18 @@ class Sidebar:
         self.ending = {thread_id: row for thread_id, row in self.ending.items() if row.is_in(terminals)}
         for thread_id, row in list(self.rows.items()):
             if row.is_in(terminals):
-                row.is_live = row.is_live or bool(terminals[row.address]["status"])
+                row.look_at(terminals[row.address])
                 continue
             parent = terminals.get(row.parent)
             if not row.is_live:
                 self.missing = "its row ended directly after the start"
             elif parent and parent["pid"] == row.parent_pid:
                 self.closed[thread_id] = row.version
-            self.rows.pop(thread_id).pipe.close()
+            self.rows.pop(thread_id).close()
 
     def end(self, thread_id):
         row = self.ending[thread_id] = self.rows.pop(thread_id)
-        row.pipe.close()
+        row.close()
 
     def uncertain(self, terminals):
         """Give the threads whose agent has another program in its terminal now. After a failed read, their rows must end."""
@@ -354,20 +438,18 @@ class Sidebar:
     def wait(self, seconds):
         """Wait for the next read. In this time, send the rest of each text that a pipe did not take completely.
 
-        If the person opens a row, print the rows again.
+        If the person opens a row, print it again.
         """
         end = time.monotonic() + seconds
         while (left := end - time.monotonic()) > 0:
             full = {row.pipe.end: row for row in self.rows.values() if row.rest}
-            keys, free, _ = select.select([self.focus.end], list(full), [], left)
+            keys = {row.keys.end: row for row in self.rows.values()}
+            heard, free, _ = select.select(list(keys), list(full), [], left)
             for each in free:
                 full[each].send()
-            if keys:
-                keys = self.keys + os.read(self.focus.end, 4096)
-                self.keys = keys[1 - len(FOCUS):]  # This is shorter than a report. Thus no report counts two times.
-                if FOCUS in keys:
-                    for row in self.rows.values():
-                        row.show_again()
+            for each in heard:
+                if keys[each].hear():
+                    keys[each].show_again()
 
     def wait_for_ends(self, terminals):
         """Wait a short time until herdr-core has none of the rows that this program ended. Give its terminals."""
@@ -377,7 +459,7 @@ class Sidebar:
             self.notice_ends(terminals)
             if not self.ending or time.monotonic() > end:
                 break
-            time.sleep(0.05)
+            time.sleep(0.01)
         return terminals
 
     def wait_for_starts(self):
@@ -390,12 +472,21 @@ class Sidebar:
             time.sleep(0.02)
             self.notice_ends(self.core.terminals())
 
-    def update(self, active, terminals, show):
-        """Change and end the rows that are there. `show` gives the text of a thread. This makes no call to herdr-core."""
+    def update(self, active, shown, terminals, show):
+        """Change and end the rows that are there. This makes no call to herdr-core.
+
+        `active` has all threads, and `shown` has the ones with a row. `show` gives the text of a thread.
+        """
         listed = {thread["id"]: thread for thread in active}
         self.closed = {each: version for each, version in self.closed.items()
                        if each in listed and version_of(listed[each]) == version}
         self.names = {each: name for each, name in self.names.items() if each in listed}
+        self.places = {each: self.places[each] for each in listed if each in self.places}
+        for each, thread in listed.items():
+            place = PLACES[thread["status"]]
+            if self.places.get(each, (None,))[0] != place:
+                self.places[each] = place, time_in(thread, datetime.now(timezone.utc))
+        listed = {thread["id"]: thread for thread in shown}
         for thread_id, row in list(self.rows.items()):
             thread = listed.get(thread_id)
             if thread and self.parent_of(thread) == row.parent:
@@ -407,16 +498,79 @@ class Sidebar:
         row.version, row.agent = version_of(thread), agent_in(terminals.get(row.parent, {}))
         row.show(STATES.get(thread["status"], "idle"), show(thread))
 
-    def add(self, active, terminals, show):
+    def add(self, shown, terminals, show):
         """Start the rows that are not there."""
         self.missing = None
         terminals = self.wait_for_ends(terminals)
-        for thread in active:
+        for thread in sorted(shown, key=lambda each: self.order_of(each["id"])):
             if thread["id"] not in self.rows and thread["id"] not in self.closed and self.parent_of(thread):
                 row = self.start(thread, terminals)
                 if row:
                     self.fill(row, thread, terminals, show)
         self.wait_for_starts()
+
+    def order_of(self, thread_id):
+        """Give the place of a thread below its agent. The newest finished thread is the first finished one.
+
+        All other threads with the same place keep the order of their rows.
+        """
+        place, since = self.places[thread_id]
+        return place, -since.timestamp() if place == FINISHED else 0
+
+    def out_of_order(self, rows):
+        """Give the threads whose rows must start again, in the order of these starts. `rows` is {thread id: Row}.
+
+        A new start puts a row below all others. Thus the first rows that have the right order stay, and all rows after them move.
+        """
+        wanted, last = sorted(rows, key=lambda each: (*self.order_of(each), rows[each].number)), 0
+        for index, thread_id in enumerate(wanted):
+            if rows[thread_id].number < last:
+                return wanted[index:]
+            last = rows[thread_id].number
+        return []
+
+    def reorder(self, shown, terminals, show):
+        """Put the rows below each agent in order.
+
+        Rows move only if two reads one after the other want the same move, and if the last move below that agent
+        is PAUSE seconds ago. Thus threads that change often do not make the list jump. Between these two reads, each
+        window that shows one of the rows answers a question. A row that the person shows or keeps does not move.
+        """
+        threads, now = {thread["id"]: thread for thread in shown}, time.monotonic()
+        self.moved = {parent: moved for parent, moved in self.moved.items() if now - moved < PAUSE}
+        before, self.waiting = self.waiting, {}
+        for parent in {row.parent for row in self.rows.values()} - set(self.moved):
+            rows = {each: row for each, row in self.rows.items() if row.parent == parent}
+            late = self.out_of_order({each: row for each, row in rows.items() if row.can_move()})
+            if late and late == before.get(parent) and all(rows[each].asked and not rows[each].rest for each in late):
+                self.moved[parent] = now
+                if not self.move([threads[each] for each in late], terminals, show):
+                    return
+                continue
+            self.waiting[parent] = late
+            asked = self.out_of_order({each: row for each, row in rows.items() if not (row.is_kept or row.is_open)})
+            for thread_id, row in rows.items():
+                row.asked = row.answered = False
+                if thread_id in asked:
+                    row.ask()
+
+    def move(self, late, terminals, show):
+        """Start the rows of these threads again, one after the other. Thus only one row is away at a time. Tell if all started."""
+        for thread in late:
+            row = self.rows.get(thread["id"])
+            if not row:
+                continue  # The person closed it a moment ago.
+            row.hear()
+            if not row.can_move():
+                continue  # The person opened it a moment ago.
+            self.end(thread["id"])
+            terminals = self.wait_for_ends(terminals)
+            row = self.start(thread, terminals)
+            if not row:
+                return False  # The next read tries again.
+            self.fill(row, thread, terminals, show)
+            self.wait_for_starts()
+        return True
 
     def start(self, thread, terminals):
         """Start the row of a thread. If herdr-core refuses it, give None and keep the reason.
@@ -429,14 +583,14 @@ class Sidebar:
             self.missing = "its old row did not end" if parent else "its agent ended"
             return None
         self.started += 1
-        row = Row(Pipe(self.folder, self.started))
+        row = Row(Pipe(self.folder, self.started), Pipe(self.folder, f"{self.started}-keys"), self.started)
         taken = {each["name"] for each in terminals.values()} | set(self.names.values())
         name = self.names.get(thread["id"]) or name_of(thread, taken)
         for _ in range(TRIES):
             try:
-                own = self.core.start(name, parent["address"], (row.pipe.path, self.focus.path), thread["id"])
+                own = self.core.start(name, parent["address"], (row.pipe.path, row.keys.path), thread["id"])
             except OSError:
-                row.pipe.close()
+                row.close()
                 raise
             except CoreError as error:
                 reason = reader.clean(str(error))
@@ -449,7 +603,7 @@ class Sidebar:
                 self.names[thread["id"]], self.rows[thread["id"]] = name, row
                 return row
         self.missing = reason
-        row.pipe.close()
+        row.close()
         return None
 
 
@@ -466,10 +620,13 @@ def problem_of(document):
     return None
 
 
-def summary_of(active):
+def summary_of(active, shown):
+    """Say how many threads there are, and how many finished ones have no row because of their age or their number."""
     urgent = sum(thread["status"] == "needs_you" for thread in active)
     count = f"{len(active)} active thread{'' if len(active) == 1 else 's'}"
-    return f"{count}, {urgent} need{'s' if urgent == 1 else ''} you." if urgent else f"{count}."
+    count = f"{count}, {urgent} need{'s' if urgent == 1 else ''} you." if urgent else f"{count}."
+    older = len(active) - len(shown)
+    return f"{count} {older} older finished {'one is' if older == 1 else 'ones are'} only in the panel." if older else count
 
 
 def hint_of(active, tab):
@@ -749,8 +906,10 @@ def run(core, sidebar, status, options, folder, lock, finder):
                 now = datetime.now(timezone.utc)
                 show = lambda thread: preview(thread, document, options.url, now)
                 sidebar.tab = tab if tab in terminals and described(terminals[tab])["listed"] else None
-                sidebar.update(active, terminals, show)
-                sidebar.add(active, terminals, show)
+                shown = short_list(active, now)
+                sidebar.update(active, shown, terminals, show)
+                sidebar.add(shown, terminals, show)
+                sidebar.reorder(shown, terminals, show)
         except (CoreError, *threads.ERRORS) as error:
             failure = failure_of(error)
             for thread_id in sidebar.uncertain(terminals):
@@ -761,7 +920,7 @@ def run(core, sidebar, status, options, folder, lock, finder):
             if not sidebar.missing:
                 full = time.monotonic()
             if not show_problem():
-                status.show(*(problem or ("idle", "T3 threads", summary_of(active), hint)))
+                status.show(*(problem or ("idle", "T3 threads", summary_of(active, shown), hint)))
         sidebar.wait(min(POLL, left()))
 
 
@@ -787,7 +946,6 @@ def serve(options, folder):
         raise
     finally:
         sidebar.clear()
-        sidebar.focus.close()
         shutil.rmtree(pipes, ignore_errors=True)
 
 

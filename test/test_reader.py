@@ -249,7 +249,7 @@ class Listing(ReaderTest):
         self.t3.thread("failed", ("failed", 4, 9))
         self.t3.thread("no run")
         times = {row["id"]: row["since"] for row in self.read()["threads"]}
-        self.assertEqual(times, {"asks": at(6), "works": at(3), "failed": at(9), "no run": None})
+        self.assertEqual(times, {"asks": at(6), "works": at(3), "failed": at(9), "no run": at(0)})
 
 
 class Source(ReaderTest):
