@@ -1016,6 +1016,15 @@ class Ends(SidebarTest):
         self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
         self.until((["a", "b"], ("T3 threads", "idle")), lambda: (sorted(self.rows()), self.title()))
 
+    def test_a_program_that_starts_before_t3_code_waits_for_it(self):
+        self.program.kill()
+        self.program.wait(5)
+        os.unlink(os.path.join(self.t3.state, "server-runtime.json"))
+        self.start_program()
+        self.until(({}, ("T3 Code is not running", "done")), lambda: (self.rows(), self.title()))
+        self.t3.write("server-runtime.json", json.dumps({"pid": os.getpid()}))
+        self.until((["a", "b"], ("T3 threads", "idle")), lambda: (sorted(self.rows()), self.title()))
+
     def test_after_a_schema_change_there_are_no_rows_and_the_tab_says_why(self):
         self.t3.con.executescript("alter table orchestration_v2_projection_threads rename column title to name")
         self.until(({}, ("T3 Code version not supported", "error")), lambda: (self.rows(), self.title()))

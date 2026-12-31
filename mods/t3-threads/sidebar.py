@@ -914,13 +914,13 @@ def run(core, sidebar, status, options, folder, lock, finder):
                 # Also `place` can be slow. If another agent took the terminal, the next read knows more.
                 if agent_in(placed.get(thread["agent"], {})) != agent_in(terminals.get(thread["agent"], {})):
                     thread["agent"] = None
+            now = datetime.now(timezone.utc)
+            shown = short_list(active, now)
             if problem:
                 sidebar.clear()
             else:
-                now = datetime.now(timezone.utc)
                 show = lambda thread: preview(thread, document, options.url, now)
                 sidebar.tab = tab if tab in terminals and described(terminals[tab])["listed"] else None
-                shown = short_list(active, now)
                 sidebar.update(active, shown, terminals, show)
                 sidebar.add(shown, terminals, show)
                 sidebar.reorder(shown, terminals, show)

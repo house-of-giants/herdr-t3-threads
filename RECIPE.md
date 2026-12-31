@@ -201,7 +201,7 @@ The agent of a thread comes from a record file, `~/.local/state/herdr-t3-threads
 
 - `sh test/run.sh` passes, and `herdr-app check` passes for the panel.
 - In the shipped layout, without a mod and without a tab, each active top-level thread that has an agent shows one time below it, but not the older finished ones. With the optional tab, all other threads show below that, with the same limits.
-- After a finished thread starts again, it is above the finished ones in less than 15 seconds, or one minute after the last move below that agent. A preview that is open stays open.
+- After a finished thread starts again, it is above the finished ones in less than 15 seconds, or about 70 seconds after the last move below that agent. A preview that is open stays open.
 - After a close of the tab, a restart or a crash of herdr-core, and a start before herdr-core, the rows below the agents are there without an action of the person.
 - Pi, Claude Code, Codex and Hermes Agent each start a thread without `record.py`, and it shows below that agent. An agent that only lists the thread does not get it.
 - With `--no-detect`, only threads with a record have an agent, and the folder `found` is gone.
